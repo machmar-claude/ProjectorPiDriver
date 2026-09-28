@@ -1,0 +1,10 @@
+# /etc/systemd/system/projektor-net.service
+# Started by projektor-net.path. Validates and applies one request, including
+# waiting out its trial (up to 10 min), then exits.
+[Unit]
+Description=Apply network settings requested from the Projektor web panel
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/projektor/netconfig.py run
+TimeoutStartSec=15min

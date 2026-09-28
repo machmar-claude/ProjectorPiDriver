@@ -1,0 +1,12 @@
+# /etc/systemd/system/projektor-net.path
+# The web panel runs without root, so it asks for network changes by dropping
+# a request here; projektor-net.service (root) applies it. See netconfig.py.
+[Unit]
+Description=Watch for network setting requests from the Projektor web panel
+
+[Path]
+PathExists=/run/projektor-net/request.json
+Unit=projektor-net.service
+
+[Install]
+WantedBy=multi-user.target

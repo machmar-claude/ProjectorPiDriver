@@ -52,6 +52,13 @@
   .seg small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
   .seg button[aria-pressed=true] { background: #1f3350; border-color: var(--accent); }
   .seg.two { grid-template-columns: repeat(2, 1fr); }
+  .field { display: block; margin-top: 12px; font-size: 14px; color: var(--muted); }
+  .field input, .field select { margin-top: 4px; }
+  select { width: 100%; font: inherit; color: var(--text); background: #0f1113; border: 1px solid var(--line);
+           border-radius: 8px; padding: 10px 12px; min-height: 44px; }
+  .trial { border: 1px solid #6b5220; background: #251f12; border-radius: 8px; padding: 12px; margin: 0 0 14px; }
+  .trial .row { margin-top: 10px; }
+  .msg a { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -114,6 +121,34 @@
     </div>
     <p class="msg" id="rtsp-msg"></p>
     <p class="meta" style="margin-bottom:0">Plays when the source is Stream, or on Auto with no USB drive. A new URL takes effect within a few seconds.</p>
+  </section>
+
+  <section class="card">
+    <h2>Network</h2>
+    <div class="trial" id="net-trial" hidden>
+      <strong>Trying out new network settings: <span id="net-left">…</span> s left.</strong>
+      <div>Keep them, or the Pi switches back by itself.</div>
+      <div class="row">
+        <button type="button" class="primary" id="net-keep">Keep</button>
+        <button type="button" id="net-revert">Revert now</button>
+      </div>
+    </div>
+    <div class="meta" id="net-current" style="margin-top:0">…</div>
+    <div class="seg two" id="net-method">
+      <button type="button" data-mode="dhcp">DHCP<small>address from the router</small></button>
+      <button type="button" data-mode="static">Static<small>fixed address</small></button>
+    </div>
+    <div id="net-static" hidden>
+      <label class="field">IP address<input type="text" id="net-addr" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+      <label class="field">Subnet<select id="net-prefix"></select></label>
+      <label class="field">Gateway (optional)<input type="text" id="net-gw" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+      <label class="field">DNS servers (optional, separated by spaces)<input type="text" id="net-dns" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="row">
+      <button type="button" class="primary" id="net-apply">Apply…</button>
+    </div>
+    <p class="msg" id="net-msg"></p>
+    <p class="meta" style="margin-bottom:0">New settings are tried out first: open the panel at the new address and press Keep, or the Pi switches back after the countdown. Lost the Pi on a network? Put a file named <code>network-reset</code> on a USB drive and plug it in, and it goes back to DHCP. <span id="net-id"></span></p>
   </section>
 
   <section class="card">
@@ -409,6 +444,138 @@ async function filesLoop() {
   setTimeout(filesLoop, awaiting ? 1000 : 5000);
 }
 
+// ---- Network ----
+let net = null, netMethod = "dhcp", netAwait = null;
+const netMask = p => {
+  const m = (0xffffffff << (32 - p)) >>> 0;
+  return [24, 16, 8, 0].map(s => (m >>> s) & 255).join(".");
+};
+for (let p = 8; p <= 30; p++) {
+  const o = document.createElement("option");
+  o.value = p;
+  o.textContent = `/${p}  (${netMask(p)})`;
+  $("net-prefix").append(o);
+}
+$("net-prefix").value = "24";
+
+function showNetMethod(m) {
+  netMethod = m;
+  for (const b of $("net-method").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.mode === m);
+  $("net-static").hidden = m !== "static";
+}
+for (const b of $("net-method").querySelectorAll("button")) {
+  b.addEventListener("click", () => showNetMethod(b.dataset.mode));
+}
+
+function netLink(url) {
+  const a = document.createElement("a");
+  a.href = a.textContent = url;
+  return a;
+}
+function netMsg(parts, kind) {
+  $("net-msg").replaceChildren(...parts.map(p => typeof p === "string" ? document.createTextNode(p) : p));
+  $("net-msg").className = "msg" + (kind ? " " + kind : "");
+}
+function netResult(st) {
+  if (st.state === "kept") return [["Kept: the new network settings are saved."], "ok"];
+  if (st.state === "applied") return [[`Network reset to DHCP${st.message ? " (" + st.message + ")" : ""}.`], "ok"];
+  if (st.state === "reverted") return [[`Reverted, ${st.message || "back to the previous settings"}.`], "warn"];
+  if (st.state === "error") return [[`Network change failed: ${st.message || "unknown error"}.`], "err"];
+  return null;
+}
+
+async function loadNet(first) {
+  let d;
+  try {
+    const r = await fetch("/api/network");
+    if (!r.ok) throw new Error(r.status);
+    d = await r.json();
+  } catch (e) {
+    if (netAwait) netMsg(["No answer from this address. That's expected if the address changed: open the new one and press Keep there."], "warn");
+    return;
+  }
+  net = d;
+  const l = d.live;
+  const methodName = d.method === "static" ? "Static" : d.method === "dhcp" ? "DHCP" : "?";
+  $("net-current").textContent = `Now: ${methodName} · ` +
+    `${l.address ? l.address + "/" + l.prefix : "no address"} · gateway ${l.gateway || "none"} · DNS ${l.dns.join(", ") || "none"}`;
+  $("net-id").textContent = `This Pi: ${d.hostname}, MAC ${d.mac}.`;
+  if (first) {
+    showNetMethod(d.method === "static" ? "static" : "dhcp");
+    $("net-addr").value = l.address;
+    if (l.prefix) $("net-prefix").value = String(l.prefix);
+    $("net-gw").value = l.gateway;
+    $("net-dns").value = l.dns.join(" ");
+  }
+  const st = d.status;
+  const onTrial = !!(st && st.state === "trial" && st.remaining > 0);
+  $("net-trial").hidden = !onTrial;
+  if (onTrial) $("net-left").textContent = Math.ceil(st.remaining);
+  $("net-apply").disabled = onTrial || d.pending;
+  // Report how our own change ended, or a recent change when the page opens.
+  const res = st && st.state !== "trial" && netResult(st);
+  if (res && ((netAwait && st.id === netAwait) || (first && st.age < 900))) {
+    netMsg(...res);
+    netAwait = null;
+  }
+}
+
+async function netAnswer(what) {
+  try {
+    const r = await fetch("/api/network/" + what, {method: "POST"});
+    const j = await r.json();
+    if (r.ok) {
+      netAwait = net.status.id;
+      netMsg([what === "keep" ? "Keeping the new settings…" : "Switching back…"]);
+    } else {
+      netMsg([j.error || "That didn't work."], "err");
+    }
+  } catch (e) {
+    netMsg(["Can't reach the Pi."], "err");
+  }
+}
+$("net-keep").addEventListener("click", () => netAnswer("keep"));
+$("net-revert").addEventListener("click", () => netAnswer("revert"));
+
+$("net-apply").addEventListener("click", async () => {
+  const body = {method: netMethod};
+  let target = null;
+  if (netMethod === "static") {
+    body.address = $("net-addr").value.trim();
+    body.prefix = Number($("net-prefix").value);
+    body.gateway = $("net-gw").value.trim();
+    body.dns = $("net-dns").value.split(/[\s,;]+/).filter(Boolean);
+    target = `http://${body.address}/`;
+  }
+  const here = !!target && body.address === location.hostname;
+  const secs = net ? net.trial_seconds : 90;
+  const where = here ? "press Keep on this page"
+    : target ? `open ${target} and press Keep there`
+    : `find the Pi's new address (your router's device list, or try http://${net ? net.hostname : "raspberrypi"}.local/) and press Keep there`;
+  const what = netMethod === "static" ? `the fixed address ${body.address}/${body.prefix}` : "DHCP";
+  if (!confirm(`Switch the Pi to ${what}?\n\nThe connection drops for a few seconds. Then ${where} within ${secs} seconds, or the Pi switches back by itself.`)) return;
+  try {
+    const r = await fetch("/api/network", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (r.status !== 202) {
+      netMsg([j.error || "Not applied."], "err");
+      return;
+    }
+    netAwait = j.id;
+    if (target && !here) netMsg(["Applying… now open ", netLink(target), ` and press Keep within ${secs} seconds.`]);
+    else netMsg([`Applying… ${here ? "press Keep above when it appears" : "find the Pi's new address and press Keep there"}, within ${secs} seconds.`]);
+  } catch (e) {
+    netMsg(["Can't reach the Pi."], "err");
+  }
+});
+
+async function netLoop() {
+  await loadNet(false);
+  const busy = net && (net.pending || netAwait || (net.status && net.status.state === "trial"));
+  setTimeout(netLoop, busy ? 1000 : 5000);
+}
+
 // ---- Button groups that pick one of the player's saved modes ----
 function modePicker(boxId, endpoint, initial, msgId, okText) {
   let current = initial;
@@ -443,6 +610,7 @@ draw();
 showPlayer(STATE.player);
 setInterval(poll, 5000);
 filesLoop();
+loadNet(true).then(() => setTimeout(netLoop, 1000));
 </script>
 </body>
 </html>

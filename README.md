@@ -22,6 +22,13 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
 - **Test pattern**: whenever nothing is playing, a subtle focus pattern shows:
   a 12x12 px target of concentric 1 px squares in the centre and small marks in
   the corners. No mouse pointer, no desktop, and the output never blanks.
+- **Network**: DHCP or a static address (subnet, gateway, DNS). A change is
+  tried out first: open the panel at the new address and press Keep within
+  90 seconds, or the Pi switches back by itself. Trial settings aren't saved,
+  so pulling the power mid-trial brings the old ones back too.
+- **Network recovery**: a file named `network-reset` (or `network-reset.txt`)
+  in the top folder of a USB drive puts the Pi back on DHCP when the drive is
+  plugged in. For when a static address doesn't fit the venue's network.
 - **Reboot** from the panel.
 
 ## Hardware and OS
@@ -42,6 +49,7 @@ boot -> lightdm (X -nocursor) -> i3
      -> crontab @reboot       -> player.sh        (the player)
      -> rtsp-web.service      -> reboot_web.py    (the web panel, ports 80 + 5000)
      -> projektor-reboot.path -> reboot on request from the panel
+     -> projektor-net.path    -> netconfig.py     (network changes, as root)
 ```
 
 `player.sh` polls every 3 s, works out what should be on screen (source mode,
@@ -55,6 +63,11 @@ touches the system directly. It writes settings files that `player.sh` picks
 up, queues file moves for `player.sh` to carry out (only `player.sh` remounts
 the drive read-write, for the second the moves take), and asks for a reboot by
 creating `/run/projektor-reboot/request`, which a root-owned path unit acts on.
+Network changes work the same way: the panel drops a request in
+`/run/projektor-net/`, and `projektor-net.service` validates it and applies it
+with NetworkManager (`nmcli --temporary` during the trial, saved on Keep). The
+root-side code lives root-owned in `/usr/local/lib/projektor/`, never in the
+`projektor` user's home.
 
 ## Repository layout
 
@@ -72,6 +85,9 @@ Everything under `pi/` mirrors where it lives on the Pi.
 | `pi/system/rtsp-web.service` | `/etc/systemd/system/` | Web panel service |
 | `pi/system/projektor-reboot.{path,service}` | `/etc/systemd/system/` | Reboot on request from the panel |
 | `pi/system/projektor-reboot.conf` | `/etc/tmpfiles.d/` | Creates the reboot request folder |
+| `pi/system/netconfig.py` | `/usr/local/lib/projektor/` (root-owned) | Validates and applies network settings; the panel imports it too |
+| `pi/system/projektor-net.{path,service}` | `/etc/systemd/system/` | Apply network requests from the panel |
+| `pi/system/projektor-net.conf` | `/etc/tmpfiles.d/` | Creates the network request folder |
 | `pi/system/10-blanking.conf` | `/etc/X11/xorg.conf.d/` | Never blank or power down the output |
 | `pi/system/50-projektor-nocursor.conf` | `/etc/lightdm/lightdm.conf.d/` | Start X without a pointer |
 | `pi/system/config.txt` | `/boot/firmware/config.txt` | Boot config (composite TV-out), for reference |
@@ -97,7 +113,9 @@ tar cf - -C pi player.sh reboot_web.py templates/index.html | ssh projektor@<pi>
   `sudo systemctl daemon-reload`.
 
 Keep LF line endings (`.gitattributes` enforces this); a CRLF `player.sh`
-won't run on the Pi.
+won't run on the Pi. The page is a Jinja template, so never write `{{` in its
+JavaScript (e.g. `${{a: 1}[k]}`): the whole page fails with a 500. After
+deploying it, check that `/` actually renders.
 
 ## Gotchas
 

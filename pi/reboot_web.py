@@ -1,10 +1,17 @@
 from flask import Flask, jsonify, render_template, request, send_file
+import json
 import os
+import socket
 import sys
 import threading
+import time
 
 import display_margins
 import usb_files
+
+# Root-owned, shared with projektor-net.service (which applies the changes).
+sys.path.insert(0, "/usr/local/lib/projektor")
+import netconfig  # noqa: E402
 
 app = Flask(__name__)
 
@@ -152,6 +159,70 @@ def api_files_apply():
             return jsonify(error="Nothing to change."), 400
         req_id = usb_files.write_request(current["drive"], turn_on, turn_off)
     return jsonify(id=req_id), 202
+
+
+def network_busy():
+    status = netconfig.read_status() or {}
+    return (os.path.exists(netconfig.REQUEST)
+            or (status.get("state") == "trial" and status.get("remaining", 0) > 0))
+
+
+@app.route("/api/network")
+def api_network():
+    info = {"live": netconfig.live(), "status": netconfig.read_status(),
+            "pending": os.path.exists(netconfig.REQUEST),
+            "trial_seconds": netconfig.TRIAL_SECONDS, "hostname": socket.gethostname()}
+    try:
+        with open("/sys/class/net/%s/address" % netconfig.DEVICE) as f:
+            info["mac"] = f.read().strip()
+    except OSError:
+        info["mac"] = ""
+    try:
+        method = netconfig.profile(netconfig.connection())["ipv4.method"]
+        info["method"] = "static" if method == "manual" else "dhcp"
+    except Exception:
+        info["method"] = "unknown"
+    return jsonify(info)
+
+
+@app.route("/api/network", methods=["POST"])
+def api_network_apply():
+    data = request.get_json(silent=True) or {}
+    try:
+        settings = netconfig.validate(data)
+    except ValueError as e:
+        return jsonify(error="Not applied: %s." % e), 400
+    if network_busy():
+        return jsonify(error="A network change is already being tried out."), 409
+    req = dict(settings, id="%d" % (time.time() * 1000), trial=True)
+    if isinstance(data.get("trial_seconds"), int):
+        req["trial_seconds"] = data["trial_seconds"]  # netconfig clamps it to 30-600 s
+    tmp = netconfig.REQUEST + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(req, f)
+        os.replace(tmp, netconfig.REQUEST)
+    except OSError:
+        return jsonify(error="The network service isn't available on this Pi."), 500
+    return jsonify(id=req["id"], settings=settings), 202
+
+
+def network_answer(path):
+    status = netconfig.read_status() or {}
+    if status.get("state") != "trial" or status.get("remaining", 0) <= 0:
+        return jsonify(error="No network change is being tried out."), 409
+    open(path, "w").close()
+    return jsonify(ok=True)
+
+
+@app.route("/api/network/keep", methods=["POST"])
+def api_network_keep():
+    return network_answer(netconfig.KEEP)
+
+
+@app.route("/api/network/revert", methods=["POST"])
+def api_network_revert():
+    return network_answer(netconfig.REVERT)
 
 
 @app.route("/api/rtsp", methods=["POST"])

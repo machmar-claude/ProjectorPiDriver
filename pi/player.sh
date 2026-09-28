@@ -21,6 +21,7 @@ FILES_TOOL=/home/projektor/usb_files.py
 FILES_REQUEST=/tmp/projektor-files-request.json   # queued by the web panel
 FIT_FILE=/home/projektor/video_fit.txt            # fit | stretch | fill, set by the web panel
 SOURCE_FILE=/home/projektor/source_mode.txt       # auto | usb | stream | pattern, set by the web panel
+NET_REQUEST=/run/projektor-net/request.json       # applied by projektor-net.service (root)
 MOUNT_POINT=/media/usbvideo
 LOG=/home/projektor/player.log
 LOCK=/tmp/projektor-player.lock
@@ -32,6 +33,7 @@ VIDEO_RE='.*\.(mp4|mkv|avi|mov|m4v|mpg|mpeg|wmv|flv|webm|ts|m2ts|mts|vob|3gp|div
 VLC_PID=""
 CURRENT_KEY=""
 LAST_START=0
+NET_RESET_DRIVE=""   # UUID of the drive a network reset was last requested for
 
 log() {
     # Keep the log from growing without bound across long uptimes.
@@ -127,6 +129,26 @@ find_usb_source() {
         unmount_usb
     done
     return 1
+}
+
+# Recovery for a Pi lost on the network (say, a static address that doesn't fit
+# this venue): a file named network-reset or network-reset.txt in the top folder
+# of the drive with UUID $1 puts the network back on DHCP. Once per plug-in; the
+# root helper does nothing if DHCP is already on.
+check_network_reset() {
+    if [ -z "$1" ]; then
+        NET_RESET_DRIVE=""
+        return
+    fi
+    [ "$1" = "$NET_RESET_DRIVE" ] && return
+    [ -e "$MOUNT_POINT/network-reset" ] || [ -e "$MOUNT_POINT/network-reset.txt" ] || return
+    NET_RESET_DRIVE="$1"
+    if printf '{"id": "usb-reset", "method": "dhcp", "trial": false}\n' > "$NET_REQUEST.tmp" &&
+       mv "$NET_REQUEST.tmp" "$NET_REQUEST"; then
+        log "network: reset to DHCP requested by the USB drive"
+    else
+        log "network: could not request a reset to DHCP"
+    fi
 }
 
 # --- display -----------------------------------------------------------------
@@ -247,6 +269,7 @@ main() {
         src=$(read_choice "$SOURCE_FILE" auto usb stream pattern)
         fit=$(read_choice "$FIT_FILE" fit stretch fill)
         uuid=$(find_usb_source) || unmount_usb
+        check_network_reset "$uuid"
         [ -n "$uuid" ] && [ -n "$(list_videos | head -1)" ] && usb_ok=1
         case "$src" in
             auto)    if [ -n "$usb_ok" ]; then play=usb; else play=rtsp; fi ;;
