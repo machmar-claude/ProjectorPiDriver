@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projektor</title>
+<style>
+  :root {
+    --bg: #0e0f11; --card: #17191c; --line: #2a2d32; --text: #e8e9eb; --muted: #9096a0;
+    --accent: #6ea8fe; --ok: #5cc98a; --warn: #f0b451; --danger: #f07167;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 16px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0; }
+  h2 { font-size: 17px; font-weight: 600; margin: 0 0 12px; }
+  .pill { font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+          color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+  .pill.usb { color: var(--ok); border-color: #2f5a41; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+  .preview { width: 100%; aspect-ratio: 4 / 3; display: block; border-radius: 6px; background: #000; }
+  .meta { font-size: 13px; color: var(--muted); margin: 8px 0 14px; }
+  .edges { display: grid; grid-template-columns: auto repeat(5, 1fr); gap: 8px; align-items: center; }
+  .edges .name { font-size: 15px; padding-right: 4px; }
+  .edges output { text-align: center; font-variant-numeric: tabular-nums; }
+  button, .button { font: inherit; font-size: 15px; color: var(--text); background: #22262b; border: 1px solid var(--line);
+           border-radius: 8px; padding: 10px 0; min-height: 44px; cursor: pointer; text-align: center; text-decoration: none; }
+  button:active { background: #2c3137; }
+  .row { display: flex; gap: 8px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
+  .row > button, .row > .button { padding: 10px 16px; }
+  .msg { font-size: 14px; color: var(--muted); min-height: 21px; }
+  .msg.ok { color: var(--ok); } .msg.err { color: var(--danger); } .msg.warn { color: var(--warn); }
+  input[type=text] { width: 100%; font: inherit; color: var(--text); background: #0f1113; border: 1px solid var(--line);
+                     border-radius: 8px; padding: 10px 12px; min-height: 44px; }
+  .primary { background: #1f3350; border-color: #2d4a73; }
+  .danger { color: var(--danger); border-color: #5a2f2c; background: transparent; }
+  button:disabled { opacity: .45; cursor: default; }
+  .files { list-style: none; margin: 12px 0 0; padding: 0; max-height: 288px; overflow-y: auto;
+           overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 8px; background: #121416; }
+  .files label { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 12px;
+                 border-bottom: 1px solid var(--line); cursor: pointer; }
+  .files li:last-child label { border-bottom: 0; }
+  .files input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+  .files .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .files .fsize { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .files li.off .fname { color: var(--muted); }
+  .files li.changed .fname { color: var(--warn); }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .seg button { padding: 8px 6px; line-height: 1.3; }
+  .seg small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .seg button[aria-pressed=true] { background: #1f3350; border-color: var(--accent); }
+  .seg.two { grid-template-columns: repeat(2, 1fr); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Projektor</h1>
+    <span class="pill" id="player">…</span>
+  </header>
+
+  <section class="card">
+    <h2>Source</h2>
+    <div class="seg two" id="source">
+      <button type="button" data-mode="auto">Auto<small>USB if plugged in, else stream</small></button>
+      <button type="button" data-mode="usb">USB<small>drive only</small></button>
+      <button type="button" data-mode="stream">Stream<small>stream only</small></button>
+      <button type="button" data-mode="pattern">Test pattern<small>for focus and edges</small></button>
+    </div>
+    <p class="msg" id="source-msg"></p>
+    <p class="meta" style="margin-bottom:0">Saved, so it survives a reboot. USB with no drive plugged in shows the test pattern.</p>
+  </section>
+
+  <section class="card">
+    <h2>Picture area</h2>
+    <svg class="preview" viewBox="0 0 720 480" preserveAspectRatio="none" aria-label="Picture area preview with test pattern">
+      <rect width="720" height="480" fill="#1c1d20"/>
+      <rect id="area" fill="#000" stroke="#555" stroke-dasharray="6 5" vector-effect="non-scaling-stroke"/>
+      <path id="marks" fill="none" stroke="#fff" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+      <g id="target" fill="none" stroke="#fff" stroke-width="1.5" vector-effect="non-scaling-stroke">
+        <rect x="0" y="0" width="33" height="33"/><rect x="6" y="6" width="21" height="21"/><rect x="12" y="12" width="9" height="9"/>
+      </g>
+    </svg>
+    <div class="meta" id="meta"></div>
+
+    <div class="edges" id="edges"></div>
+
+    <div class="row">
+      <button type="button" id="reset">Reset to full frame</button>
+    </div>
+    <p class="msg" id="pattern-msg"></p>
+    <p class="meta" id="visibility" style="margin-bottom:0"></p>
+  </section>
+
+  <section class="card">
+    <h2>Video fit</h2>
+    <div class="seg" id="fit">
+      <button type="button" data-mode="fit">Shrink to fit<small>whole video, black bars</small></button>
+      <button type="button" data-mode="stretch">Stretch to fit<small>fills frame, distorts</small></button>
+      <button type="button" data-mode="fill">Scale to fill<small>fills frame, crops edges</small></button>
+    </div>
+    <p class="msg" id="fit-msg"></p>
+    <p class="meta" style="margin-bottom:0">Applies to USB videos and the stream. Changing it restarts playback within a few seconds.</p>
+  </section>
+
+  <section class="card">
+    <h2>Stream</h2>
+    <input type="text" id="rtsp" inputmode="url" autocomplete="off" spellcheck="false" placeholder="rtsp://…">
+    <div class="row">
+      <button type="button" class="primary" id="rtsp-save">Save URL</button>
+      <a class="button" href="/download">Download</a>
+    </div>
+    <p class="msg" id="rtsp-msg"></p>
+    <p class="meta" style="margin-bottom:0">Plays when the source is Stream, or on Auto with no USB drive. A new URL takes effect within a few seconds.</p>
+  </section>
+
+  <section class="card">
+    <h2>System</h2>
+    <button type="button" class="danger" id="reboot" style="padding:10px 16px">Reboot Pi</button>
+    <p class="msg" id="reboot-msg"></p>
+  </section>
+
+  <section class="card">
+    <h2>Files</h2>
+    <p class="meta" id="files-none" style="margin:0">Looking for a USB drive…</p>
+    <div id="files-box" hidden>
+      <div class="meta" id="files-meta" style="margin-top:0"></div>
+      <div class="row" style="margin-top:0">
+        <button type="button" id="files-all-on">Enable all</button>
+        <button type="button" id="files-all-off">Disable all</button>
+        <button type="button" id="files-invert">Invert selection</button>
+      </div>
+      <ul class="files" id="files"></ul>
+      <div class="row">
+        <button type="button" class="primary" id="files-apply" disabled>Apply</button>
+        <button type="button" id="files-discard" disabled>Discard</button>
+      </div>
+      <p class="msg" id="files-msg"></p>
+      <p class="meta" style="margin-bottom:0">Unchecked videos are moved into the drive's <code>off</code> folder. Applying restarts the playlist, so the projector cuts briefly.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+const STATE = {{ state|tojson }};
+const W = STATE.frame.width, H = STATE.frame.height, MAX = STATE.max_margin;
+const EDGES = [["top", "Top"], ["left", "Left"], ["right", "Right"], ["bottom", "Bottom"]];
+const margins = Object.assign({}, STATE.margins);
+const $ = id => document.getElementById(id);
+
+function setMsg(id, text, kind) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.className = "msg" + (kind ? " " + kind : "");
+}
+
+// Edge controls: value = px pulled in from that edge of the frame.
+const outputs = {};
+for (const [edge, label] of EDGES) {
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = label;
+  $("edges").append(name);
+  for (const step of [-10, -1, null, 1, 10]) {
+    if (step === null) {
+      outputs[edge] = document.createElement("output");
+      $("edges").append(outputs[edge]);
+      continue;
+    }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = (step > 0 ? "+" : "−") + Math.abs(step);
+    b.setAttribute("aria-label", `${label} edge ${step > 0 ? "in" : "out"} ${Math.abs(step)} px`);
+    b.addEventListener("click", () => nudge(edge, step));
+    $("edges").append(b);
+  }
+}
+
+function draw() {
+  const x0 = margins.left, y0 = margins.top, x1 = W - margins.right, y1 = H - margins.bottom;
+  const area = $("area");
+  area.setAttribute("x", x0); area.setAttribute("y", y0);
+  area.setAttribute("width", x1 - x0); area.setAttribute("height", y1 - y0);
+  // Marks and target are drawn 3x their real size so they read on a phone.
+  const a = 36;
+  $("marks").setAttribute("d",
+    `M${x0 + a},${y0}H${x0}V${y0 + a} M${x1 - a},${y0}H${x1}V${y0 + a} ` +
+    `M${x0 + a},${y1}H${x0}V${y1 - a} M${x1 - a},${y1}H${x1}V${y1 - a}`);
+  $("target").setAttribute("transform",
+    `translate(${(x0 + x1) / 2 - 16.5} ${(y0 + y1) / 2 - 16.5})`);
+  for (const [edge] of EDGES) outputs[edge].textContent = margins[edge];
+  $("meta").textContent = `Picture area ${x1 - x0} × ${y1 - y0} of ${W} × ${H} · pattern marks shown 3× size`;
+}
+
+function nudge(edge, step) {
+  const next = Math.min(MAX, Math.max(0, margins[edge] + step));
+  if (next === margins[edge]) {
+    setMsg("pattern-msg", `${edge[0].toUpperCase() + edge.slice(1)} is already at ${next ? "the " + MAX + " px limit" : "the frame edge"}.`, "warn");
+    return;
+  }
+  margins[edge] = next;
+  draw();
+  schedule();
+}
+
+// Send the latest margins; coalesce rapid taps into one request at a time.
+let timer = null, inFlight = false, again = false;
+function schedule() { clearTimeout(timer); timer = setTimeout(send, 120); }
+async function send() {
+  if (inFlight) { again = true; return; }
+  inFlight = true;
+  setMsg("pattern-msg", "Updating projector…");
+  try {
+    const r = await fetch("/api/margins", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(margins)});
+    const j = await r.json();
+    if (r.ok) setMsg("pattern-msg", "Saved and sent to the projector.", "ok");
+    else setMsg("pattern-msg", j.error || "Update failed.", "err");
+  } catch (e) {
+    setMsg("pattern-msg", "Can't reach the Pi.", "err");
+  }
+  inFlight = false;
+  if (again) { again = false; send(); }
+}
+
+$("reset").addEventListener("click", () => {
+  for (const [edge] of EDGES) margins[edge] = 0;
+  draw();
+  schedule();
+});
+
+function showPlayer(p) {
+  const pill = $("player"), vis = $("visibility");
+  if (p.source === "usb") {
+    pill.textContent = "USB · " + p.detail.replace(" shuffled on endless loop", "");
+    pill.className = "pill usb";
+    vis.textContent = "Edges apply to the video and the test pattern alike. The USB video is playing now, so the pattern is hidden; set the source to Test pattern to line up the corner marks.";
+    vis.style.color = "var(--warn)";
+  } else {
+    pill.textContent = {rtsp: "Stream", pattern: "Test pattern"}[p.source] || "Idle";
+    pill.className = "pill";
+    vis.textContent = "Edges apply to the video and the test pattern alike. The pattern shows whenever nothing is playing.";
+    vis.style.color = "";
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state");
+    if (r.ok) showPlayer((await r.json()).player);
+  } catch (e) { /* keep the last known state */ }
+}
+
+$("rtsp").value = STATE.rtsp_url;
+$("rtsp-save").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/rtsp", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url: $("rtsp").value})});
+    const j = await r.json();
+    $("rtsp").value = j.rtsp_url;
+    setMsg("rtsp-msg", "Saved.", "ok");
+  } catch (e) {
+    setMsg("rtsp-msg", "Can't reach the Pi.", "err");
+  }
+});
+
+$("reboot").addEventListener("click", async () => {
+  if (!confirm("Reboot the Pi? The projector goes dark for about a minute.")) return;
+  try {
+    const r = await fetch("/api/reboot", {method: "POST"});
+    if (r.ok) setMsg("reboot-msg", "Rebooting… reload this page in a minute.", "warn");
+    else setMsg("reboot-msg", (await r.json()).error || "Reboot failed.", "err");
+  } catch (e) {
+    setMsg("reboot-msg", "Can't reach the Pi.", "err");
+  }
+});
+
+// ---- Files: checked = in the drive's top folder (plays), unchecked = in off/ ----
+let files = null;          // last listing from the Pi
+let want = new Map();      // row key -> checked
+let rows = [];             // {f, li, cb}
+let awaiting = null, awaitingSince = 0;  // id of the request player.sh is applying
+const rowKey = f => (f.on ? "on/" : "off/") + f.name;
+const changed = f => want.get(rowKey(f)) !== f.on;
+
+function fmtSize(b) {
+  return b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(b / 1e6)) + " MB";
+}
+
+function renderFiles() {
+  const mounted = files && files.mounted;
+  $("files-box").hidden = !mounted;
+  $("files-none").hidden = mounted;
+  $("files-none").textContent = "No USB drive plugged in.";
+  if (!mounted) return;
+  rows = files.files.map(f => {
+    const li = document.createElement("li");
+    const label = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.addEventListener("change", () => { want.set(rowKey(f), cb.checked); updateFiles(); });
+    const name = document.createElement("span");
+    name.className = "fname";
+    name.textContent = name.title = f.name;
+    const size = document.createElement("span");
+    size.className = "fsize";
+    size.textContent = fmtSize(f.size);
+    label.append(cb, name, size);
+    li.append(label);
+    return {f, li, cb};
+  });
+  $("files").replaceChildren(...rows.map(r => r.li));
+  updateFiles();
+}
+
+function updateFiles() {
+  let on = 0, changes = 0;
+  for (const {f, li, cb} of rows) {
+    const c = want.get(rowKey(f));
+    cb.checked = c;
+    cb.disabled = !!awaiting;
+    li.classList.toggle("off", !c);
+    li.classList.toggle("changed", c !== f.on);
+    if (c) on++;
+    if (c !== f.on) changes++;
+  }
+  let meta = `${on} of ${rows.length} on`;
+  if (changes) meta += ` · ${changes} unsaved change${changes > 1 ? "s" : ""}`;
+  if (!on && rows.length) meta += " · with every video off, the Pi plays the stream";
+  $("files-meta").textContent = meta;
+  $("files-apply").textContent = changes ? `Apply ${changes} change${changes > 1 ? "s" : ""}` : "Apply";
+  $("files-apply").disabled = !changes || !!awaiting;
+  $("files-discard").disabled = !changes || !!awaiting;
+  for (const id of ["files-all-on", "files-all-off", "files-invert"]) $(id).disabled = !!awaiting;
+}
+
+function setAll(fn) {
+  for (const {f} of rows) want.set(rowKey(f), fn(want.get(rowKey(f))));
+  updateFiles();
+}
+$("files-all-on").addEventListener("click", () => setAll(() => true));
+$("files-all-off").addEventListener("click", () => setAll(() => false));
+$("files-invert").addEventListener("click", () => setAll(c => !c));
+$("files-discard").addEventListener("click", () => showListing(files));
+
+function showListing(d) {
+  files = d;
+  want = new Map(d.files.map(f => [rowKey(f), f.on]));
+  renderFiles();
+}
+
+async function loadFiles(force) {
+  let d;
+  try {
+    const r = await fetch("/api/files");
+    if (!r.ok) return;
+    d = await r.json();
+  } catch (e) { return; }
+  if (awaiting) {
+    if (!d.pending && d.result && d.result.id === awaiting) {
+      awaiting = null;
+      const res = d.result;
+      if (res.errors.length) setMsg("files-msg", `${res.moved} moved. Problems: ${res.errors.join("; ")}`, "err");
+      else setMsg("files-msg", `Done: ${res.moved} video${res.moved === 1 ? "" : "s"} moved. The playlist is restarting.`, "ok");
+      showListing(d);
+    } else if (Date.now() - awaitingSince > 30000) {
+      setMsg("files-msg", "Still waiting for the player to pick up the change…", "warn");
+    }
+    return;
+  }
+  const driveChanged = !files || d.mounted !== files.mounted || d.drive !== files.drive;
+  const dirty = files && files.files.some(changed);
+  if (!force && !driveChanged && dirty) return;  // keep unsaved edits
+  if (driveChanged && dirty) setMsg("files-msg", "The USB drive changed, so unsaved changes were dropped.", "warn");
+  showListing(d);
+}
+
+$("files-apply").addEventListener("click", async () => {
+  const on = [], off = [];
+  for (const {f} of rows) {
+    if (!changed(f)) continue;
+    (f.on ? off : on).push(f.name);
+  }
+  setMsg("files-msg", "Sending…");
+  try {
+    const r = await fetch("/api/files", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({drive: files.drive, on, off})});
+    const j = await r.json();
+    if (r.status === 202) {
+      awaiting = j.id;
+      awaitingSince = Date.now();
+      updateFiles();
+      setMsg("files-msg", "Applying… the player picks this up within a few seconds.");
+    } else {
+      setMsg("files-msg", j.error || "Could not apply.", "err");
+      if (r.status === 409) loadFiles(true);
+    }
+  } catch (e) {
+    setMsg("files-msg", "Can't reach the Pi.", "err");
+  }
+});
+
+async function filesLoop() {
+  await loadFiles(false);
+  setTimeout(filesLoop, awaiting ? 1000 : 5000);
+}
+
+// ---- Button groups that pick one of the player's saved modes ----
+function modePicker(boxId, endpoint, initial, msgId, okText) {
+  let current = initial;
+  const buttons = $(boxId).querySelectorAll("button");
+  const show = mode => buttons.forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+  buttons.forEach(b => b.addEventListener("click", async () => {
+    const mode = b.dataset.mode;
+    if (mode === current) return;
+    show(mode);
+    try {
+      const r = await fetch(endpoint, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({mode})});
+      const j = await r.json();
+      if (r.ok) {
+        current = mode;
+        setMsg(msgId, okText, "ok");
+      } else {
+        show(current);
+        setMsg(msgId, j.error || "Could not change it.", "err");
+      }
+    } catch (e) {
+      show(current);
+      setMsg(msgId, "Can't reach the Pi.", "err");
+    }
+  }));
+  show(current);
+}
+modePicker("source", "/api/source", STATE.source, "source-msg", "Saved. The projector switches within a few seconds.");
+modePicker("fit", "/api/fit", STATE.fit, "fit-msg", "Saved. Playback restarts in this mode within a few seconds.");
+
+draw();
+showPlayer(STATE.player);
+setInterval(poll, 5000);
+filesLoop();
+</script>
+</body>
+</html>

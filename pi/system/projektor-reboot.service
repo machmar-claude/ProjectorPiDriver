@@ -1,0 +1,12 @@
+# /etc/systemd/system/projektor-reboot.service
+# Started by projektor-reboot.path. Reboot only - nothing else is reachable
+# from the web panel.
+[Unit]
+Description=Reboot requested from the Projektor web panel
+
+[Service]
+Type=oneshot
+ExecStart=/bin/rm -f /run/projektor-reboot/request
+# Let the panel's HTTP response reach the browser first.
+ExecStart=/bin/sleep 1
+ExecStart=/bin/systemctl --no-block reboot

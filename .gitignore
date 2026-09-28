@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+
+# Runtime state on the Pi, written by the player and the web panel.
+pi/player.log
+pi/rtsp_url.txt
+
+# Local only: login details and old session material (they contain the password).
+PiSSHLoginCredentials.txt
+session-export-*.zip
+projektor-pi-handover.md

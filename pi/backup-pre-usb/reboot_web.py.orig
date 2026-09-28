@@ -1,0 +1,35 @@
+from flask import Flask, render_template, request, send_file
+import os
+
+app = Flask(__name__)
+
+RTSP_FILE = "/home/projektor/rtsp_url.txt"
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    message = ""
+    current_url = ""
+    if os.path.exists(RTSP_FILE):
+        with open(RTSP_FILE, "r") as f:
+            current_url = f.read().strip()
+
+    if request.method == "POST":
+        if "reboot" in request.form:
+            os.system("sudo reboot")
+            return "Rebooting..."
+        elif "upload" in request.form:
+            new_url = request.form.get("rtsp_url", "").strip()
+            with open(RTSP_FILE, "w") as f:
+                f.write(new_url)
+            message = "RTSP URL updated."
+            current_url = new_url
+
+    return render_template("index.html", rtsp_url=current_url, message=message)
+
+@app.route("/download")
+def download():
+    return send_file(RTSP_FILE, as_attachment=True)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000)
+

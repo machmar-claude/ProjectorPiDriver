@@ -1,0 +1,13 @@
+# /etc/systemd/system/projektor-reboot.path
+# The web panel runs without root (its CapabilityBoundingSet blocks sudo), so
+# it asks for a reboot by creating this file; projektor-reboot.service (root)
+# does the rest. /run is emptied at every boot, so a request can't loop.
+[Unit]
+Description=Watch for a reboot request from the Projektor web panel
+
+[Path]
+PathExists=/run/projektor-reboot/request
+Unit=projektor-reboot.service
+
+[Install]
+WantedBy=multi-user.target
