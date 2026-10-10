@@ -34,6 +34,8 @@ VLC_PID=""
 CURRENT_KEY=""
 LAST_START=0
 NET_RESET_DRIVE=""   # UUID of the drive a network reset was last requested for
+X_MISSES=0           # consecutive polls on which X didn't answer
+LAST_X_RESTART=0
 
 log() {
     # Keep the log from growing without bound across long uptimes.
@@ -167,6 +169,39 @@ setup_display() {
     python3 "$MARGINS_TOOL" apply >/dev/null 2>&1 || log "could not apply picture margins"
 }
 
+# Recover from an X server crash. lightdm only logs in automatically when it
+# starts: after a crash it shows a login screen and waits, so the projector
+# would sit on a password prompt. Restarting lightdm logs in again. Two misses
+# in a row, so a blip doesn't trigger it; at most one restart per 30 s, so a
+# broken display manager isn't hammered. Returns 0 when X is usable.
+ensure_display() {
+    if xset q >/dev/null 2>&1; then
+        X_MISSES=0
+        return 0
+    fi
+    X_MISSES=$((X_MISSES + 1))
+    [ "$X_MISSES" -ge 2 ] || return 1
+    local now
+    now=$(date +%s)
+    [ $((now - LAST_X_RESTART)) -ge 30 ] || return 1
+    LAST_X_RESTART=$now
+    log "display: X is gone, restarting the display manager"
+    stop_vlc
+    sudo systemctl restart lightdm
+    for _ in $(seq 1 30); do
+        xset q >/dev/null 2>&1 && break
+        sleep 1
+    done
+    if ! xset q >/dev/null 2>&1; then
+        log "display: still down after the restart"
+        return 1
+    fi
+    X_MISSES=0
+    CURRENT_KEY=""  # whatever was on screen has to be started again
+    setup_display
+    log "display: back"
+}
+
 # --- playback ----------------------------------------------------------------
 
 stop_vlc() {
@@ -255,6 +290,9 @@ main() {
 
     while true; do
         local uuid="" url="" want_key="" src fit play usb_ok=""
+
+        # Nothing can be shown without X; check again in a second.
+        ensure_display || { sleep 1; continue; }
 
         # File on/off changes queued by the web panel: apply them (the drive is
         # writable only while this runs). A playing USB playlist restarts.

@@ -29,6 +29,10 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
 - **Network recovery**: a file named `network-reset` (or `network-reset.txt`)
   in the top folder of a USB drive puts the Pi back on DHCP when the drive is
   plugged in. For when a static address doesn't fit the venue's network.
+- **Display crash recovery**: if the X server dies, the player restarts the
+  display manager and playback by itself, within about 5-10 seconds. (Without
+  this, lightdm shows a login screen and waits: it only logs in automatically
+  when it starts.)
 - **Reboot** from the panel.
 
 ## Hardware and OS
@@ -121,6 +125,8 @@ deploying it, check that `/` actually renders.
 
 - Don't run `pkill -f vlc` as an inline ssh command: it matches the remote
   shell's own command line and kills your session. Put it in a script file.
+- Never put another X window over the playing video. A black override-redirect
+  window on top of VLC's hardware-decoded picture segfaults Xorg on this Pi.
 - Don't start a second fullscreen VLC for testing: i3 hands fullscreen to it
   and the player's window is left tiled, with a title bar over the picture.
 - Screen captures (`ffmpeg -f x11grab`) show the test pattern faithfully, but
