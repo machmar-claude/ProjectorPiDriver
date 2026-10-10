@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 
+import artnet
 import display_margins
 import usb_files
 
@@ -159,6 +160,22 @@ def api_files_apply():
             return jsonify(error="Nothing to change."), 400
         req_id = usb_files.write_request(current["drive"], turn_on, turn_off)
     return jsonify(id=req_id), 202
+
+
+@app.route("/api/artnet")
+def api_artnet():
+    return jsonify(config=artnet.load_config(), status=artnet.read_status(),
+                   channels=artnet.CHANNELS)
+
+
+@app.route("/api/artnet", methods=["POST"])
+def api_artnet_save():
+    try:
+        cfg = artnet.clean_config(request.get_json(silent=True) or {})
+    except ValueError as e:
+        return jsonify(error="Not saved: %s." % e), 400
+    artnet.save_config(cfg)  # artnet.py notices the file change within a second
+    return jsonify(config=cfg)
 
 
 def network_busy():

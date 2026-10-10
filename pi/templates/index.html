@@ -59,6 +59,17 @@
   .trial { border: 1px solid #6b5220; background: #251f12; border-radius: 8px; padding: 12px; margin: 0 0 14px; }
   .trial .row { margin-top: 10px; }
   .msg a { color: var(--accent); }
+  .chans { display: grid; grid-template-columns: auto 1fr auto auto; gap: 6px 10px; align-items: center;
+           font-size: 14px; margin: 0 0 14px; }
+  .chans .bar { height: 8px; border-radius: 4px; background: #0f1113; border: 1px solid var(--line); overflow: hidden; }
+  .chans .bar i { display: block; height: 100%; background: var(--accent); }
+  .chans .num { font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; min-width: 2.2em; }
+  .chans .what { color: var(--muted); min-width: 4.5em; }
+  .check { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
+  .check input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--accent); }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  details table { border-collapse: collapse; margin-top: 8px; }
+  details td { padding: 3px 12px 3px 0; vertical-align: top; }
 </style>
 </head>
 <body>
@@ -121,6 +132,41 @@
     </div>
     <p class="msg" id="rtsp-msg"></p>
     <p class="meta" style="margin-bottom:0">Plays when the source is Stream, or on Auto with no USB drive. A new URL takes effect within a few seconds.</p>
+  </section>
+
+  <section class="card">
+    <h2>Art-Net</h2>
+    <div class="meta" id="an-state" style="margin-top:0">…</div>
+    <div class="chans" id="an-chans"></div>
+    <label class="check"><input type="checkbox" id="an-enabled"> Let a lighting desk control the projector</label>
+    <div class="pair">
+      <label class="field">Universe<input type="text" id="an-universe" inputmode="numeric" autocomplete="off"></label>
+      <label class="field">Start address<input type="text" id="an-address" inputmode="numeric" autocomplete="off"></label>
+    </div>
+    <label class="field">If the desk signal stops
+      <select id="an-loss">
+        <option value="hold">Hold the last look</option>
+        <option value="release">Hand back to this panel, full brightness</option>
+      </select>
+    </label>
+    <label class="field">Fastest strobe (flashes per second)<input type="text" id="an-strobe" inputmode="numeric" autocomplete="off"></label>
+    <div class="row">
+      <button type="button" class="primary" id="an-save">Save</button>
+    </div>
+    <p class="msg" id="an-msg"></p>
+    <details class="meta" style="margin-bottom:0">
+      <summary>Channel list (7 channels)</summary>
+      <table>
+        <tr><td>1 Dimmer</td><td>0 black … 255 full</td></tr>
+        <tr><td>2 Strobe</td><td>0–9 open · 10–255 slow … fast</td></tr>
+        <tr><td>3 Source</td><td>0–9 this panel decides · 10–71 Auto · 72–132 USB · 133–194 Stream · 195–255 Test pattern</td></tr>
+        <tr><td>4 Clip</td><td>0 shuffle everything · N loop clip N, in the order of the Files list</td></tr>
+        <tr><td>5 Transport</td><td>0–9 play · 10–79 play reversed · 80–149 pause · 150–255 restart the clip</td></tr>
+        <tr><td>6 Speed</td><td>0–9 normal · 10 = 0.25× … 132 = 1× … 255 = 2×</td></tr>
+        <tr><td>7 Fit</td><td>0–9 this panel decides · 10–91 Shrink · 92–173 Stretch · 174–255 Fill</td></tr>
+      </table>
+      <p>Play reversed needs a reversed copy of the clip, with the same file name, in a <code>rev</code> folder on the drive. Art-Net has no password: while this is on, anyone on the network can drive the projector.</p>
+    </details>
   </section>
 
   <section class="card">
@@ -444,6 +490,86 @@ async function filesLoop() {
   setTimeout(filesLoop, awaiting ? 1000 : 5000);
 }
 
+// ---- Art-Net ----
+const AN_NAMES = ["Dimmer", "Strobe", "Source", "Clip", "Transport", "Speed", "Fit"];
+const anRows = AN_NAMES.map((name, i) => {
+  const label = document.createElement("span");
+  label.textContent = `${i + 1} ${name}`;
+  const bar = document.createElement("span");
+  bar.className = "bar";
+  const fill = document.createElement("i");
+  bar.append(fill);
+  const num = document.createElement("span");
+  num.className = "num";
+  const what = document.createElement("span");
+  what.className = "what";
+  $("an-chans").append(label, bar, num, what);
+  return {fill, num, what};
+});
+let anEnabled = false;
+
+function anMeaning(d) {
+  return [Math.round(d.dimmer * 100) + "%", d.strobe_hz ? d.strobe_hz + "/s" : "open", d.source || "panel",
+          d.clip ? "clip " + d.clip : "shuffle", d.transport, d.speed + "×", d.fit || "panel"];
+}
+
+async function loadArtnet(first) {
+  let d;
+  try {
+    const r = await fetch("/api/artnet");
+    if (!r.ok) return;
+    d = await r.json();
+  } catch (e) { return; }
+  const c = d.config, s = d.status;
+  anEnabled = c.enabled;
+  if (first) {
+    $("an-enabled").checked = c.enabled;
+    $("an-universe").value = c.universe;
+    $("an-address").value = c.address;
+    $("an-loss").value = c.on_loss;
+    $("an-strobe").value = c.strobe_max_hz;
+  }
+  const last = c.address + AN_NAMES.length - 1;
+  let state;
+  if (!s || s.age > 5) state = "The Art-Net service isn't running on the Pi.";
+  else if (!c.enabled) state = "Off. The desk is ignored.";
+  else if (s.receiving) state = `Receiving from ${s.sender} at ${s.fps} packets/s.`;
+  else if (s.active) state = "Signal lost: holding the last look.";
+  else state = `On, waiting for a desk on universe ${c.universe}, channels ${c.address}–${last}.`;
+  if (s && s.age <= 5 && s.note) state += " " + s.note + ".";
+  $("an-state").textContent = state;
+  const live = s && s.age <= 5 && c.enabled;
+  const meaning = live ? anMeaning(s.decoded) : [];
+  anRows.forEach((row, i) => {
+    const v = live ? s.channels[i] : 0;
+    row.fill.style.width = (v / 255 * 100) + "%";
+    row.num.textContent = live ? v : "–";
+    row.what.textContent = live ? meaning[i] : "";
+  });
+}
+
+$("an-save").addEventListener("click", async () => {
+  const body = {
+    enabled: $("an-enabled").checked, universe: Number($("an-universe").value),
+    address: Number($("an-address").value), on_loss: $("an-loss").value,
+    strobe_max_hz: Number($("an-strobe").value)};
+  try {
+    const r = await fetch("/api/artnet", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (r.ok) setMsg("an-msg", j.config.enabled ? "Saved. Art-Net is on." : "Saved. Art-Net is off.", "ok");
+    else setMsg("an-msg", j.error || "Not saved.", "err");
+    loadArtnet(false);
+  } catch (e) {
+    setMsg("an-msg", "Can't reach the Pi.", "err");
+  }
+});
+
+async function artnetLoop() {
+  await loadArtnet(false);
+  setTimeout(artnetLoop, anEnabled ? 1000 : 5000);
+}
+
 // ---- Network ----
 let net = null, netMethod = "dhcp", netAwait = null;
 const netMask = p => {
@@ -611,6 +737,7 @@ showPlayer(STATE.player);
 setInterval(poll, 5000);
 filesLoop();
 loadNet(true).then(() => setTimeout(netLoop, 1000));
+loadArtnet(true).then(() => setTimeout(artnetLoop, 1000));
 </script>
 </body>
 </html>

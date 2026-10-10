@@ -1,0 +1,18 @@
+# /etc/systemd/system/projektor-artnet.service
+# Art-Net receiver (see artnet.py). Runs all the time but ignores everything
+# until Art-Net is switched on in the web panel. No root: UDP 6454 doesn't
+# need it. If X restarts, Xlib ends the process and it comes straight back.
+[Unit]
+Description=Projektor Art-Net receiver
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /home/projektor/artnet.py
+WorkingDirectory=/home/projektor
+User=projektor
+Environment=PYTHONUNBUFFERED=1 DISPLAY=:0
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

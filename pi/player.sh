@@ -22,6 +22,14 @@ FILES_REQUEST=/tmp/projektor-files-request.json   # queued by the web panel
 FIT_FILE=/home/projektor/video_fit.txt            # fit | stretch | fill, set by the web panel
 SOURCE_FILE=/home/projektor/source_mode.txt       # auto | usb | stream | pattern, set by the web panel
 NET_REQUEST=/run/projektor-net/request.json       # applied by projektor-net.service (root)
+# Art-Net (artnet.py): while a desk is in charge it writes these, and they win
+# over the panel's source and fit. It sends SIGUSR1 to the PID below to wake us.
+ARTNET_SOURCE=/tmp/projektor-artnet-source
+ARTNET_FIT=/tmp/projektor-artnet-fit
+ARTNET_PAUSED=/tmp/projektor-artnet-paused        # exists while the desk holds playback paused
+PID_FILE=/tmp/projektor-player.pid
+# VLC's command interface, loopback only: artnet.py uses it for clip, pause and speed.
+VLC_CONTROL=(-I cli --lua-config 'cli={host="127.0.0.1:4212"}')
 MOUNT_POINT=/media/usbvideo
 LOG=/home/projektor/player.log
 LOCK=/tmp/projektor-player.lock
@@ -36,6 +44,9 @@ LAST_START=0
 NET_RESET_DRIVE=""   # UUID of the drive a network reset was last requested for
 X_MISSES=0           # consecutive polls on which X didn't answer
 LAST_X_RESTART=0
+IDLE_CHECKS=0        # consecutive checks on which VLC used almost no CPU
+LAST_TICKS=""
+LAST_TICK_CHECK=0
 
 log() {
     # Keep the log from growing without bound across long uptimes.
@@ -252,9 +263,9 @@ play_usb() {
     log "USB: playing ${#files[@]} video(s) shuffled on endless loop"
     video_args "$1"
     # --loop repeats the playlist forever, --random shuffles it.
-    cvlc --no-video-title-show --fullscreen --video-on-top \
-         --loop --random --no-osd --quiet "${VIDEO_ARGS[@]}" \
-         "${files[@]}" >/dev/null 2>&1 &
+    vlc "${VLC_CONTROL[@]}" --no-video-title-show --fullscreen --video-on-top \
+        --loop --random --no-osd --quiet "${VIDEO_ARGS[@]}" \
+        "${files[@]}" >/dev/null 2>&1 </dev/null &
     VLC_PID=$!
 }
 
@@ -262,9 +273,35 @@ play_rtsp() {
     local url="$1"
     log "RTSP: playing $url"
     video_args "$2"
-    cvlc --no-video-title-show --fullscreen --video-on-top "${VIDEO_ARGS[@]}" \
-         "$url" >/dev/null 2>&1 &
+    vlc "${VLC_CONTROL[@]}" --no-video-title-show --fullscreen --video-on-top "${VIDEO_ARGS[@]}" \
+        "$url" >/dev/null 2>&1 </dev/null &
     VLC_PID=$!
+}
+
+# True once VLC has been alive but idle for $1 checks in a row (checks are at
+# least 2 s apart). Playing video costs 15+ CPU ticks a second on this Pi; a
+# hung VLC uses next to none. It hangs now and then when the next clip has a
+# different resolution, and a dropped stream never reconnects by itself.
+vlc_stalled() {
+    [ $((SECONDS - LAST_TICK_CHECK)) -ge 2 ] || return 1
+    LAST_TICK_CHECK=$SECONDS
+    local ticks
+    ticks=$(awk '{print $14 + $15}' "/proc/$VLC_PID/stat" 2>/dev/null)
+    [ -n "$ticks" ] || return 1
+    if [ -n "$LAST_TICKS" ] && [ $((ticks - LAST_TICKS)) -lt 3 ] && [ ! -e "$ARTNET_PAUSED" ]; then
+        IDLE_CHECKS=$((IDLE_CHECKS + 1))
+    else
+        IDLE_CHECKS=0
+    fi
+    LAST_TICKS=$ticks
+    [ "$IDLE_CHECKS" -ge "$1" ]
+}
+
+# Sleep, but return at once when artnet.py signals a change (SIGUSR1).
+nap() {
+    sleep "$1" &
+    wait $! 2>/dev/null
+    kill $! 2>/dev/null
 }
 
 cleanup() {
@@ -277,6 +314,8 @@ cleanup() {
 
 main() {
     trap cleanup INT TERM
+    trap : USR1   # only there to interrupt nap
+    echo $$ > "$PID_FILE"
 
     # Wait for X, and don't fight an instance left over from a previous boot.
     for _ in $(seq 1 60); do
@@ -304,8 +343,10 @@ main() {
         # Source and fit mode are part of the key, so changing either restarts
         # playback. The drive stays mounted in every mode (even with all its
         # videos switched off), so the panel can always list it.
-        src=$(read_choice "$SOURCE_FILE" auto usb stream pattern)
-        fit=$(read_choice "$FIT_FILE" fit stretch fill)
+        src=$(read_choice "$ARTNET_SOURCE" panel auto usb stream pattern)
+        [ "$src" = panel ] && src=$(read_choice "$SOURCE_FILE" auto usb stream pattern)
+        fit=$(read_choice "$ARTNET_FIT" panel fit stretch fill)
+        [ "$fit" = panel ] && fit=$(read_choice "$FIT_FILE" fit stretch fill)
         uuid=$(find_usb_source) || unmount_usb
         check_network_reset "$uuid"
         [ -n "$uuid" ] && [ -n "$(list_videos | head -1)" ] && usb_ok=1
@@ -332,19 +373,34 @@ main() {
             stop_vlc
             CURRENT_KEY="$want_key"
             LAST_START=0
-        elif [ "$vlc_alive" = 1 ] || [ "$want_key" = pattern ]; then
-            sleep "$POLL"
+        elif [ "$want_key" = pattern ]; then
+            nap "$POLL"
             continue
+        elif [ "$vlc_alive" = 1 ]; then
+            # USB video should never sit idle: 3 checks (about 9 s). The stream
+            # gets a minute, then a fresh connection attempt.
+            local patience=3
+            case "$want_key" in rtsp\|*) patience=20 ;; esac
+            if vlc_stalled "$patience"; then
+                log "playback stalled, restarting it"
+                stop_vlc
+                LAST_START=0
+            else
+                nap "$POLL"
+                continue
+            fi
         fi
 
         # Back off so an unreachable stream doesn't get hammered.
         local now
         now=$(date +%s)
         if [ $((now - LAST_START)) -lt "$RETRY_WAIT" ]; then
-            sleep "$POLL"
+            nap "$POLL"
             continue
         fi
         LAST_START=$now
+        IDLE_CHECKS=0
+        LAST_TICKS=""
         setup_display
 
         case "$want_key" in
@@ -353,7 +409,7 @@ main() {
             pattern) log "PATTERN: showing the test pattern" ;;
         esac
 
-        sleep "$POLL"
+        nap "$POLL"
     done
 }
 
