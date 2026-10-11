@@ -511,7 +511,8 @@ class Receiver:
             try:
                 if self.brightness is None:
                     self.brightness = Brightness()
-                if self.active():
+                active = self.active()
+                if active:
                     want = decode(self.channels, self.cfg["strobe_max_hz"])
                     level = want["dimmer"]
                     hz = want["strobe_hz"]
@@ -521,7 +522,7 @@ class Receiver:
                     level = 1.0
                 self.brightness.set(level)
                 self.light_error = ""
-                time.sleep(0.02)
+                time.sleep(0.02 if active else 0.2)   # nothing to animate without a desk
             except Exception as e:            # X not up yet, or a library is missing
                 self.brightness = None
                 self.light_error = "brightness control unavailable: %s" % e
@@ -568,6 +569,12 @@ class Receiver:
                 mtime = 0
             if mtime != self.cfg_mtime:
                 self.cfg_mtime, self.cfg = mtime, load_config()
+            if not self.cfg["enabled"]:
+                # Switching off forgets the desk's last look, so switching on
+                # again with "hold" can't bring back a stale one (say, black).
+                with self.lock:
+                    self.ever = False
+                    self.channels = [0] * len(CHANNELS)
 
             active = self.active()
             want = decode(self.channels, self.cfg["strobe_max_hz"])
