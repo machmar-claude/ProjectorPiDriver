@@ -311,9 +311,10 @@ class Vlc:
             time.sleep(0.1)
         return False
 
-    def paused(self):
-        status = self.cmd("status")
-        return None if status is None else "state paused" in status
+    def state(self):
+        """"playing", "paused", or None while VLC is stopped or loading an item."""
+        m = re.search(r"state (playing|paused)", self.cmd("status") or "")
+        return m.group(1) if m else None
 
 
 class Playback:
@@ -324,6 +325,7 @@ class Playback:
         self.applied = {}        # what VLC was last told
         self.reverse = None      # {"id": twin's playlist id, "name": clip name} while reversed
         self.note = ""
+        self.toggled = 0.0       # when "pause" was last sent
 
     def forget(self):
         self.applied = {}
@@ -346,7 +348,7 @@ class Playback:
             self._leave_reverse()
             for c in ("rate 1", "repeat off", "random on"):
                 self.vlc.cmd(c)
-            if self.vlc.paused():
+            if self.vlc.state() == "paused":
                 self.vlc.cmd("pause")
         self.forget()
 
@@ -367,16 +369,18 @@ class Playback:
                 v.cmd("repeat off")
                 v.cmd("random on")
             else:
-                order = [n for _, n, _ in v.playlist()]
-                names = sorted(set(order), key=natural_key)
+                # "goto" takes VLC's item id, not the position in the list.
+                ids = {}
+                for item_id, name, _ in v.playlist():
+                    ids.setdefault(name, item_id)
+                names = sorted(ids, key=natural_key)
                 if want["clip"] <= len(names):
                     v.cmd("random off")
                     v.cmd("repeat on")
-                    v.cmd("goto %d" % (order.index(names[want["clip"] - 1]) + 1))
+                    v.cmd("goto %d" % ids[names[want["clip"] - 1]])
                 else:
                     self.note = "clip %d: the drive has %d" % (want["clip"], len(names))
             a["clip"] = want["clip"]
-            a.pop("paused", None)            # a jump starts playing
 
         if reverse and not self.reverse:
             self._enter_reverse()
@@ -390,12 +394,16 @@ class Playback:
             v.cmd("rate %.2f" % want["speed"])
             a["speed"] = want["speed"]
 
+        # "pause" is a toggle, and one sent while an item is still loading is
+        # lost. So compare with what VLC reports on every pass, and only act
+        # on a definite playing/paused state.
         paused = want["transport"] == "pause"
         if paused != a.get("paused"):
             self._flag_paused(paused)        # before pausing, so the watchdog never sees it idle
-            if v.paused() != paused:
-                v.cmd("pause")
             a["paused"] = paused
+        if v.state() == ("playing" if paused else "paused") and time.time() - self.toggled > 0.8:
+            v.cmd("pause")
+            self.toggled = time.time()
 
         restart = want["transport"] == "restart"
         if restart and not a.get("restart"):
@@ -432,12 +440,10 @@ class Playback:
             return
         v = self.vlc
         at = self._mirror()
-        others = [(i, n) for i, n, _ in v.playlist() if i != rev["id"]]
-        names = [n for _, n in others]
-        if rev["name"] in names:
-            position = names.index(rev["name"])
-            v.cmd("goto %d" % (position + 1))
-            if v.wait_current(others[position][0]):
+        original = next((i for i, n, _ in v.playlist() if n == rev["name"] and i != rev["id"]), None)
+        if original is not None:
+            v.cmd("goto %d" % original)
+            if v.wait_current(original):
                 v.cmd("seek %d" % at)
                 v.cmd("delete %d" % rev["id"])
                 return
