@@ -22,9 +22,24 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
   .preview { width: 100%; aspect-ratio: 4 / 3; display: block; border-radius: 6px; background: #000; }
   .meta { font-size: 13px; color: var(--muted); margin: 8px 0 14px; }
-  .edges { display: grid; grid-template-columns: auto repeat(5, 1fr); gap: 8px; align-items: center; }
-  .edges .name { font-size: 15px; padding-right: 4px; }
-  .edges output { text-align: center; font-variant-numeric: tabular-nums; }
+  .stage { position: relative; margin: 0 6px; }
+  .grip { position: absolute; width: 44px; height: 44px; min-height: 0; margin: -22px 0 0 -22px; padding: 0;
+          border: 0; background: transparent; touch-action: none; }
+  .grip::after { content: ""; position: absolute; left: 50%; top: 50%; border-radius: 3px;
+                 background: var(--accent); box-shadow: 0 0 0 2px #000; transform: translate(-50%, -50%); }
+  .grip.h { cursor: ns-resize; } .grip.v { cursor: ew-resize; }
+  .grip.h::after { width: 28px; height: 6px; } .grip.v::after { width: 6px; height: 28px; }
+  .grip.active::after { background: #fff; }
+  .grip:active { background: transparent; }
+  .edges { display: grid; gap: 6px 24px; }
+  @media (min-width: 520px) { .edges { grid-template-columns: 1fr 1fr; } }
+  .edge-head { display: flex; justify-content: space-between; font-size: 15px; }
+  .edge-head output { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .edge-ctl { display: grid; grid-template-columns: 44px 1fr 44px; gap: 8px; align-items: center; }
+  .edges button { padding: 0; font-size: 22px; line-height: 1; user-select: none; -webkit-user-select: none;
+                  -webkit-touch-callout: none; touch-action: manipulation; }
+  input[type=range] { width: 100%; height: 44px; margin: 0; accent-color: var(--accent); }
+  .seg.three { grid-template-columns: repeat(3, 1fr); margin: 4px 0 10px; }
   button, .button { font: inherit; font-size: 15px; color: var(--text); background: #22262b; border: 1px solid var(--line);
            border-radius: 8px; padding: 10px 0; min-height: 44px; cursor: pointer; text-align: center; text-decoration: none; }
   button:active { background: #2c3137; }
@@ -93,6 +108,7 @@
 
   <section class="card">
     <h2>Picture area</h2>
+    <div class="stage" id="stage">
     <svg class="preview" viewBox="0 0 720 480" preserveAspectRatio="none" aria-label="Picture area preview with test pattern">
       <rect width="720" height="480" fill="#1c1d20"/>
       <rect id="area" fill="#000" stroke="#555" stroke-dasharray="6 5" vector-effect="non-scaling-stroke"/>
@@ -101,12 +117,20 @@
         <rect x="0" y="0" width="33" height="33"/><rect x="6" y="6" width="21" height="21"/><rect x="12" y="12" width="9" height="9"/>
       </g>
     </svg>
+    </div>
     <div class="meta" id="meta"></div>
 
+    <div class="seg three" id="link" role="group" aria-label="Which edges move together">
+      <button type="button" data-mode="one">One edge<small>on its own</small></button>
+      <button type="button" data-mode="pairs">Pairs<small>left = right, top = bottom</small></button>
+      <button type="button" data-mode="all">All four<small>together</small></button>
+    </div>
     <div class="edges" id="edges"></div>
 
     <div class="row">
-      <button type="button" id="reset">Reset to full frame</button>
+      <button type="button" id="show-pattern" hidden>Show test pattern</button>
+      <button type="button" id="undo" disabled>Undo changes</button>
+      <button type="button" id="reset">Full frame</button>
     </div>
     <p class="msg" id="pattern-msg"></p>
     <p class="meta" id="visibility" style="margin-bottom:0"></p>
@@ -227,7 +251,7 @@
 <script>
 const STATE = {{ state|tojson }};
 const W = STATE.frame.width, H = STATE.frame.height, MAX = STATE.max_margin;
-const EDGES = [["top", "Top"], ["left", "Left"], ["right", "Right"], ["bottom", "Bottom"]];
+const EDGES = [["left", "Left"], ["right", "Right"], ["top", "Top"], ["bottom", "Bottom"]];
 const margins = Object.assign({}, STATE.margins);
 const $ = id => document.getElementById(id);
 
@@ -237,27 +261,108 @@ function setMsg(id, text, kind) {
   el.className = "msg" + (kind ? " " + kind : "");
 }
 
-// Edge controls: value = px pulled in from that edge of the frame.
-const outputs = {};
+// Edge controls: value = px pulled in from that edge of the frame. Three ways
+// to set one: drag its handle on the preview, its slider, or -/+ for 1 px.
+// Every change goes to the projector at once, so it can be judged by eye.
+const SAVED = Object.assign({}, margins);   // what the page loaded with, for Undo
+const OPPOSITE = {top: "bottom", bottom: "top", left: "right", right: "left"};
+const LABEL = Object.fromEntries(EDGES);
+const sliders = {}, outputs = {}, grips = {};
+let link = "one";
+try { link = localStorage.getItem("projektor-edge-link") || "one"; } catch (e) { /* private mode */ }
+
 for (const [edge, label] of EDGES) {
-  const name = document.createElement("span");
-  name.className = "name";
+  const box = document.createElement("div"), head = document.createElement("div"), ctl = document.createElement("div");
+  head.className = "edge-head"; ctl.className = "edge-ctl";
+  const name = document.createElement("label");
   name.textContent = label;
-  $("edges").append(name);
-  for (const step of [-10, -1, null, 1, 10]) {
-    if (step === null) {
-      outputs[edge] = document.createElement("output");
-      $("edges").append(outputs[edge]);
-      continue;
-    }
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = (step > 0 ? "+" : "−") + Math.abs(step);
-    b.setAttribute("aria-label", `${label} edge ${step > 0 ? "in" : "out"} ${Math.abs(step)} px`);
-    b.addEventListener("click", () => nudge(edge, step));
-    $("edges").append(b);
-  }
+  name.htmlFor = "edge-" + edge;
+  const minus = document.createElement("button"), plus = document.createElement("button");
+  minus.type = plus.type = "button";
+  minus.textContent = "−"; plus.textContent = "+";
+  minus.setAttribute("aria-label", `${label} edge out 1 px`);
+  plus.setAttribute("aria-label", `${label} edge in 1 px`);
+  holdRepeat(minus, () => setEdge(edge, margins[edge] - 1));
+  holdRepeat(plus, () => setEdge(edge, margins[edge] + 1));
+  const slider = sliders[edge] = document.createElement("input");
+  slider.type = "range"; slider.min = 0; slider.max = MAX; slider.step = 1; slider.id = "edge-" + edge;
+  slider.addEventListener("input", () => setEdge(edge, +slider.value));
+  outputs[edge] = document.createElement("output");
+  outputs[edge].htmlFor = slider.id;
+  head.append(name, outputs[edge]);
+  ctl.append(minus, slider, plus);
+  box.append(head, ctl);
+  $("edges").append(box);
+
+  // Handle on the preview, dragged relative to where it was grabbed.
+  const grip = grips[edge] = document.createElement("button");
+  grip.type = "button";
+  grip.className = "grip " + (edge === "top" || edge === "bottom" ? "h" : "v");
+  grip.setAttribute("aria-label", `Drag the ${label.toLowerCase()} edge`);
+  grip.tabIndex = -1;  // the slider is the keyboard route
+  $("stage").append(grip);
+  grip.addEventListener("pointerdown", e => {
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add("active");
+    const box = $("stage").getBoundingClientRect();
+    const start = margins[edge], x0 = e.clientX, y0 = e.clientY;
+    const move = ev => {
+      const dx = (ev.clientX - x0) * W / box.width, dy = (ev.clientY - y0) * H / box.height;
+      const d = {left: dx, right: -dx, top: dy, bottom: -dy}[edge];
+      setEdge(edge, Math.round(start + d));
+    };
+    const up = () => {
+      grip.classList.remove("active");
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  });
 }
+
+// Tap for one step; hold to keep stepping, faster after a moment.
+function holdRepeat(button, step) {
+  let timer = null;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  button.addEventListener("pointerdown", e => {
+    if (e.button !== 0) return;
+    step();
+    let count = 0;
+    const tick = () => { step(); count++; timer = setTimeout(tick, count > 8 ? 40 : 90); };
+    timer = setTimeout(tick, 400);
+  });
+  for (const ev of ["pointerup", "pointerleave", "pointercancel"]) button.addEventListener(ev, stop);
+  // A long press on a phone would open the context menu instead.
+  button.addEventListener("contextmenu", e => e.preventDefault());
+  // Keyboard (Enter/Space) arrives as a click with no pointer.
+  button.addEventListener("click", e => { if (e.detail === 0) step(); });
+}
+
+// Set one edge, plus the edges linked to it.
+function setEdge(edge, value) {
+  const v = Math.min(MAX, Math.max(0, value));
+  const targets = link === "all" ? EDGES.map(([e]) => e) : link === "pairs" ? [edge, OPPOSITE[edge]] : [edge];
+  if (targets.every(e => margins[e] === v)) {
+    if (value !== v) setMsg("pattern-msg", `${LABEL[edge]} is already at ${v ? "the " + MAX + " px limit" : "the frame edge"}.`, "warn");
+    draw();  // snap a slider dragged past a linked edge's value back in line
+    return;
+  }
+  for (const e of targets) margins[e] = v;
+  draw();
+  schedule();
+}
+
+function setLink(mode) {
+  link = mode;
+  try { localStorage.setItem("projektor-edge-link", mode); } catch (e) { /* private mode */ }
+  $("link").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+}
+$("link").querySelectorAll("button").forEach(b => b.addEventListener("click", () => setLink(b.dataset.mode)));
+setLink(["one", "pairs", "all"].includes(link) ? link : "one");
 
 function draw() {
   const x0 = margins.left, y0 = margins.top, x1 = W - margins.right, y1 = H - margins.bottom;
@@ -271,24 +376,22 @@ function draw() {
     `M${x0 + a},${y1}H${x0}V${y1 - a} M${x1 - a},${y1}H${x1}V${y1 - a}`);
   $("target").setAttribute("transform",
     `translate(${(x0 + x1) / 2 - 16.5} ${(y0 + y1) / 2 - 16.5})`);
-  for (const [edge] of EDGES) outputs[edge].textContent = margins[edge];
-  $("meta").textContent = `Picture area ${x1 - x0} × ${y1 - y0} of ${W} × ${H} · pattern marks shown 3× size`;
-}
-
-function nudge(edge, step) {
-  const next = Math.min(MAX, Math.max(0, margins[edge] + step));
-  if (next === margins[edge]) {
-    setMsg("pattern-msg", `${edge[0].toUpperCase() + edge.slice(1)} is already at ${next ? "the " + MAX + " px limit" : "the frame edge"}.`, "warn");
-    return;
+  const pct = (v, of) => (100 * v / of) + "%";
+  const mx = pct((x0 + x1) / 2, W), my = pct((y0 + y1) / 2, H);
+  const place = {top: [mx, pct(y0, H)], bottom: [mx, pct(y1, H)], left: [pct(x0, W), my], right: [pct(x1, W), my]};
+  for (const [edge] of EDGES) {
+    outputs[edge].textContent = margins[edge] + " px";
+    sliders[edge].value = margins[edge];
+    grips[edge].style.left = place[edge][0];
+    grips[edge].style.top = place[edge][1];
   }
-  margins[edge] = next;
-  draw();
-  schedule();
+  $("undo").disabled = EDGES.every(([e]) => margins[e] === SAVED[e]);
+  $("meta").textContent = `Picture area ${x1 - x0} × ${y1 - y0} of ${W} × ${H} · drag the blue handles · pattern marks shown 3× size`;
 }
 
-// Send the latest margins; coalesce rapid taps into one request at a time.
+// Send the latest margins; coalesce rapid changes into one request at a time.
 let timer = null, inFlight = false, again = false;
-function schedule() { clearTimeout(timer); timer = setTimeout(send, 120); }
+function schedule() { clearTimeout(timer); timer = setTimeout(send, 40); }
 async function send() {
   if (inFlight) { again = true; return; }
   inFlight = true;
@@ -311,13 +414,42 @@ $("reset").addEventListener("click", () => {
   draw();
   schedule();
 });
+$("undo").addEventListener("click", () => {
+  Object.assign(margins, SAVED);
+  draw();
+  schedule();
+});
+
+// The corner marks only show on the test pattern, so offer it right here.
+// "Back" returns to whatever source was picked before.
+let sourceBefore = null;
+$("show-pattern").addEventListener("click", async () => {
+  const going = sourceBefore === null;
+  const from = sourcePicker.current;
+  if (await sourcePicker.choose(going ? "pattern" : sourceBefore)) {
+    sourceBefore = going ? from : null;
+    showPatternButton();
+  }
+});
+function showPatternButton() {
+  const b = $("show-pattern");
+  if (sourceBefore !== null) {
+    b.hidden = false;
+    b.textContent = "Back to " + {auto: "Auto", usb: "USB", stream: "Stream"}[sourceBefore];
+    b.className = "primary";
+  } else {
+    b.hidden = sourcePicker.current === "pattern";
+    b.textContent = "Show test pattern";
+    b.className = "";
+  }
+}
 
 function showPlayer(p) {
   const pill = $("player"), vis = $("visibility");
   if (p.source === "usb") {
     pill.textContent = "USB · " + p.detail.replace(" shuffled on endless loop", "");
     pill.className = "pill usb";
-    vis.textContent = "Edges apply to the video and the test pattern alike. The USB video is playing now, so the pattern is hidden; set the source to Test pattern to line up the corner marks.";
+    vis.textContent = "Edges apply to the video and the test pattern alike. The USB video is playing now, so the pattern is hidden; press Show test pattern to line up the corner marks.";
     vis.style.color = "var(--warn)";
   } else {
     pill.textContent = {rtsp: "Stream", pattern: "Test pattern"}[p.source] || "Idle";
@@ -703,36 +835,46 @@ async function netLoop() {
 }
 
 // ---- Button groups that pick one of the player's saved modes ----
-function modePicker(boxId, endpoint, initial, msgId, okText) {
-  let current = initial;
+function modePicker(boxId, endpoint, initial, msgId, okText, onChange) {
+  const picker = {current: initial};
   const buttons = $(boxId).querySelectorAll("button");
   const show = mode => buttons.forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
-  buttons.forEach(b => b.addEventListener("click", async () => {
-    const mode = b.dataset.mode;
-    if (mode === current) return;
+  // Resolves true once the Pi has saved the mode.
+  picker.choose = async mode => {
+    if (mode === picker.current) return true;
     show(mode);
     try {
       const r = await fetch(endpoint, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({mode})});
       const j = await r.json();
       if (r.ok) {
-        current = mode;
+        picker.current = mode;
         setMsg(msgId, okText, "ok");
-      } else {
-        show(current);
-        setMsg(msgId, j.error || "Could not change it.", "err");
+        if (onChange) onChange(mode);
+        return true;
       }
+      show(picker.current);
+      setMsg(msgId, j.error || "Could not change it.", "err");
     } catch (e) {
-      show(current);
+      show(picker.current);
       setMsg(msgId, "Can't reach the Pi.", "err");
     }
-  }));
-  show(current);
+    return false;
+  };
+  buttons.forEach(b => b.addEventListener("click", () => picker.choose(b.dataset.mode)));
+  show(picker.current);
+  return picker;
 }
-modePicker("source", "/api/source", STATE.source, "source-msg", "Saved. The projector switches within a few seconds.");
+const sourcePicker = modePicker("source", "/api/source", STATE.source, "source-msg",
+  "Saved. The projector switches within a few seconds.", mode => {
+    // Picking a real source, here or in the Source card, ends a test-pattern detour.
+    if (mode !== "pattern") sourceBefore = null;
+    showPatternButton();
+  });
 modePicker("fit", "/api/fit", STATE.fit, "fit-msg", "Saved. Playback restarts in this mode within a few seconds.");
 
 draw();
+showPatternButton();
 showPlayer(STATE.player);
 setInterval(poll, 5000);
 filesLoop();

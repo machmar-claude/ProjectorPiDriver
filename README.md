@@ -18,7 +18,12 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
   scale to fill (crops edges).
 - **Picture area**: pull each edge of the picture in, to fit the area the
   projector really shows. Done by the Pi's display hardware, so it costs no
-  CPU and applies to everything on screen.
+  CPU and applies to everything on screen. In the panel, drag an edge's handle
+  on the preview or its slider, or tap or hold − / + for 1 px steps. Edges can
+  move one at a time, in pairs (left = right, top = bottom), or all four
+  together. Every change reaches the projector as you go. Show test pattern
+  switches to the pattern from right there and back again afterwards, and Undo
+  returns to the edges the page opened with.
 - **Test pattern**: whenever nothing is playing, a subtle focus pattern shows:
   a 12x12 px target of concentric 1 px squares in the centre and small marks in
   the corners. Under the target, in large digits, is the Pi's IP address (or
