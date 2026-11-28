@@ -26,12 +26,16 @@ It covers what player.sh shows: digits, '.', ':' and the letters of
 import os
 import sys
 
-WIDTH, HEIGHT = 720, 480  # composite output mode (720x480i)
-TARGET = 24               # centre target size in px (multiple of 4: centres exactly)
-RING = 2                  # target ring width in px
-BORDER = 4                # border width in px (even: whole lines in both interlace fields)
-TEXT_TOP = HEIGHT // 2 + 60   # first text line starts this far down
-TEXT_SCALE = 6            # font pixel size in screen px
+import display_margins
+
+_out = display_margins.output()
+WIDTH, HEIGHT = _out["width"], _out["height"]  # the chosen output mode
+S = max(1, HEIGHT // 480)  # everything below doubles on 1080p, so it reads the same
+TARGET = 24 * S           # centre target size in px (multiple of 4: centres exactly)
+RING = 2 * S              # target ring width in px
+BORDER = 4 * S            # border width in px (even: whole lines in both interlace fields)
+TEXT_TOP = HEIGHT // 2 + 60 * S  # first text line starts this far down
+TEXT_SCALE = 6 * S        # font pixel size in screen px
 TEXT_MAX_LINES = 2
 TEXT_LINE_GAP = 3         # in font pixels
 
@@ -71,7 +75,7 @@ def line_width(glyphs):
 
 
 def render_xbm(text_lines=()):
-    stride = WIDTH // 8
+    stride = (WIDTH + 7) // 8  # XBM rows are padded to whole bytes (1366 px wide, say)
     bits = bytearray(stride * HEIGHT)
 
     def set_px(x, y):

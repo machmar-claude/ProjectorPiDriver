@@ -179,7 +179,8 @@ setup_display() {
     xset s noblank >/dev/null 2>&1
     xset -dpms     >/dev/null 2>&1
     [ -f "$IDLE_PATTERN" ] && xsetroot -bitmap "$IDLE_PATTERN" -fg white -bg black 2>/dev/null
-    python3 "$MARGINS_TOOL" apply >/dev/null 2>&1 || log "could not apply picture margins"
+    local err
+    err=$(python3 "$MARGINS_TOOL" apply 2>&1) || log "display: ${err:-could not apply the output or picture margins}"
 }
 
 # The focus pattern shows the Pi's IPv4 address(es) under the target, so the
@@ -343,8 +344,8 @@ main() {
         sleep 1
     done
     pkill -f 'vlc .*rtsp://' 2>/dev/null
-    refresh_pattern
-    setup_display
+    setup_display                     # sets the output mode, which the pattern is sized to
+    refresh_pattern && setup_display
     rm -f "$FILES_REQUEST"  # queued before this start: stale
     log "supervisor started"
 

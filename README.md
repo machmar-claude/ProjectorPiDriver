@@ -51,14 +51,21 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
 - **Stall recovery**: if VLC is running but has stopped doing anything, the
   player restarts it: after about 9 seconds for USB videos, and about once a
   minute for the stream, so a stream that dropped comes back by itself.
+- **Output**: composite (AV) or HDMI, and the resolution, which the panel
+  lists from what each output reports (HDMI up to 1080p, and only with a screen
+  plugged in). Applying reboots the Pi. If the choice can't be shown at boot,
+  the Pi goes back to composite by itself and saves that. **Test playback**
+  watches whatever VLC is playing for 10 s and reports frames shown and
+  dropped, and CPU use, so you can tell whether the Pi keeps up at that mode.
 - **Reboot** from the panel.
 
 ## Hardware and OS
 
 - Raspberry Pi 2 Model B, Raspbian 12 (bookworm), wired Ethernet.
 - Composite output enabled in `/boot/firmware/config.txt`
-  (`dtoverlay=vc4-kms-v3d,composite`, `enable_tvout=1`); mode 720x480i NTSC,
-  shown by the projector as 4:3.
+  (`dtoverlay=vc4-kms-v3d,composite`, `enable_tvout=1`); default mode 720x480i
+  NTSC, shown by the projector as 4:3. The HDMI port is enabled by the same
+  overlay; `display_margins.py` turns on whichever one `output.json` picks.
 - Boots into i3 (no desktop), autologin user `projektor`.
 - VLC decodes H.264 in hardware (`/dev/video10`). **Use H.264 in MP4/MKV,
   720p or lower** (1080p H.264 works too). Avoid H.265: the Pi 2 has no
@@ -160,7 +167,8 @@ Everything under `pi/` mirrors where it lives on the Pi.
 |---|---|---|
 | `pi/player.sh` | `/home/projektor/` | Player supervisor, started by cron `@reboot` |
 | `pi/reboot_web.py`, `pi/templates/index.html` | `/home/projektor/` | Web panel (Flask) |
-| `pi/display_margins.py` | `/home/projektor/` | Picture-edge margins (xrandr) and VLC geometry |
+| `pi/display_margins.py` | `/home/projektor/` | Output and mode, picture-edge margins (xrandr), VLC geometry |
+| `pi/test_display_margins.py` | `/home/projektor/` | Self-check for its parsing and aspect maths (`python3 test_display_margins.py`) |
 | `pi/usb_files.py` | `/home/projektor/` | Switching drive videos on/off |
 | `pi/artnet.py` | `/home/projektor/` | Art-Net receiver; the panel imports it for its settings |
 | `pi/system/projektor-artnet.service` | `/etc/systemd/system/` | Runs the Art-Net receiver |
@@ -181,7 +189,7 @@ Everything under `pi/` mirrors where it lives on the Pi.
 | `pi/start_rtsp_stream.sh`, `pi/backup-pre-usb/` | `/home/projektor/` | The original 2025 stream-only setup, kept for reference |
 
 Runtime state on the Pi, not in the repo: `rtsp_url.txt`, `source_mode.txt`,
-`video_fit.txt`, `margins.json`, `artnet.json`, `player.log`, and the drive's
+`video_fit.txt`, `margins.json`, `output.json`, `artnet.json`, `player.log`, and the drive's
 `off/` and `rev/` folders.
 
 ## Deploying changes

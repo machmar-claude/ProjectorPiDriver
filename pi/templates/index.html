@@ -111,7 +111,7 @@
     </div>
     <svg class="preview pad" id="pad" viewBox="0 0 720 480" preserveAspectRatio="none" tabindex="0"
          aria-label="Touchpad: drag to move the selected corner, or use the arrow keys for 1 px">
-      <rect width="720" height="480" fill="#1c1d20"/>
+      <rect id="frame-bg" width="720" height="480" fill="#1c1d20"/>
       <rect id="area" fill="#000"/>
       <rect id="border" fill="none" stroke="#fff" stroke-width="12"/>
       <g id="target" fill="none" stroke="#fff" stroke-width="4">
@@ -126,6 +126,21 @@
     </div>
     <p class="msg" id="pattern-msg"></p>
     <p class="meta" id="visibility" style="margin-bottom:0"></p>
+  </section>
+
+  <section class="card">
+    <h2>Output</h2>
+    <div class="seg two" id="out-kind">
+      <button type="button" data-mode="composite">Composite<small>AV / TV out</small></button>
+      <button type="button" data-mode="hdmi">HDMI<small>up to 1080p</small></button>
+    </div>
+    <label class="field">Resolution<select id="out-mode"></select></label>
+    <div class="row">
+      <button type="button" class="primary" id="out-apply" disabled>Apply and restart</button>
+      <button type="button" id="perf">Test playback</button>
+    </div>
+    <p class="msg" id="out-msg"></p>
+    <p class="meta" id="out-now" style="margin-bottom:0"></p>
   </section>
 
   <section class="card">
@@ -286,6 +301,12 @@ $("fine").addEventListener("click", () => {
 });
 
 const pad = $("pad");
+// The preview takes the output's shape and size; the pattern scales up on 1080p.
+const PS = Math.max(1, Math.floor(H / 480));
+pad.setAttribute("viewBox", `0 0 ${W} ${H}`);
+pad.style.aspectRatio = STATE.frame.dar.join(" / ");
+$("frame-bg").setAttribute("width", W); $("frame-bg").setAttribute("height", H);
+$("border").setAttribute("stroke-width", 12 * PS); $("selected").setAttribute("stroke-width", 12 * PS);
 pad.addEventListener("pointerdown", e => {
   if (e.button !== 0) return;
   pad.setPointerCapture(e.pointerId);
@@ -316,12 +337,12 @@ function draw() {
   area.setAttribute("x", x0); area.setAttribute("y", y0);
   area.setAttribute("width", x1 - x0); area.setAttribute("height", y1 - y0);
   // Border and target are drawn 3x and 2x their real size so they read on a phone.
-  const b = 12;
+  const b = 12 * PS;
   const border = $("border");
   border.setAttribute("x", x0 + b / 2); border.setAttribute("y", y0 + b / 2);
   border.setAttribute("width", x1 - x0 - b); border.setAttribute("height", y1 - y0 - b);
-  $("target").setAttribute("transform", `translate(${(x0 + x1) / 2 - 24} ${(y0 + y1) / 2 - 24})`);
-  const [ex, ey] = cornerEdges(), a = 90;
+  $("target").setAttribute("transform", `translate(${(x0 + x1) / 2 - 24 * PS} ${(y0 + y1) / 2 - 24 * PS}) scale(${PS})`);
+  const [ex, ey] = cornerEdges(), a = 90 * PS;
   const cx = ex === "left" ? x0 + b / 2 : x1 - b / 2, cy = ey === "top" ? y0 + b / 2 : y1 - b / 2;
   const sx = ex === "left" ? a : -a, sy = ey === "top" ? a : -a;
   $("selected").setAttribute("d", `M${cx + sx},${cy}H${cx}V${cy + sy}`);
@@ -441,6 +462,55 @@ $("rtsp-save").addEventListener("click", async () => {
   } catch (e) {
     setMsg("rtsp-msg", "Can't reach the Pi.", "err");
   }
+});
+
+// ---- Output: pick a connector and a mode; applying saves it and reboots ----
+const OUT_NAME = {composite: "Composite", hdmi: "HDMI"};
+let outModes = {}, outKind = STATE.frame.output;
+function showOutput() {
+  $("out-kind").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === outKind));
+  const sel = $("out-mode"), list = outModes[outKind] || [];
+  const keep = sel.value;
+  sel.replaceChildren(...list.map(m => new Option(m.replace(/i$/, " interlaced").replace("x", " × "), m)));
+  if (!list.length) sel.append(new Option(outKind === "hdmi" ? "Plug in an HDMI screen to list its resolutions" : "No modes found", ""));
+  sel.value = list.includes(keep) ? keep : outKind === STATE.frame.output ? STATE.frame.mode : list[0] || "";
+  $("out-apply").disabled = !sel.value || (outKind === STATE.frame.output && sel.value === STATE.frame.mode);
+}
+$("out-kind").querySelectorAll("button").forEach(b => b.addEventListener("click", () => { outKind = b.dataset.mode; showOutput(); }));
+$("out-mode").addEventListener("change", showOutput);
+$("out-now").textContent = `Now: ${OUT_NAME[STATE.frame.output]} ${STATE.frame.mode}. A change reboots the Pi. ` +
+  "If the choice can't be shown at boot (no HDMI screen, say), the Pi goes back to composite by itself.";
+fetch("/api/output").then(r => r.json()).then(j => { outModes = j.modes; showOutput(); }).catch(() => {});
+showOutput();
+
+$("out-apply").addEventListener("click", async () => {
+  const mode = $("out-mode").value;
+  if (!confirm(`Switch to ${OUT_NAME[outKind]} ${mode}? The Pi reboots, and the picture is gone for about a minute.`)) return;
+  try {
+    const r = await fetch("/api/output", {method: "POST", headers: {"Content-Type": "application/json"},
+                                         body: JSON.stringify({output: outKind, mode})});
+    const j = await r.json();
+    if (r.ok) setMsg("out-msg", "Rebooting… reload this page in a minute.", "warn");
+    else setMsg("out-msg", j.error || "Could not change it.", "err");
+  } catch (e) {
+    setMsg("out-msg", "Can't reach the Pi.", "err");
+  }
+});
+
+$("perf").addEventListener("click", async () => {
+  $("perf").disabled = true;
+  setMsg("out-msg", "Watching playback for 10 s…");
+  try {
+    const r = await fetch("/api/perftest", {method: "POST"});
+    const j = await r.json();
+    if (!r.ok) setMsg("out-msg", j.error || "Test failed.", "err");
+    else setMsg("out-msg", `${OUT_NAME[j.mode.output]} ${j.mode.mode}: ${j.fps} frames/s shown, ` +
+      `${j.lost} dropped in ${j.seconds} s, CPU ${j.cpu}%.` + (j.lost ? " Dropped frames mean it can't keep up." : " Smooth."),
+      j.lost ? "warn" : "ok");
+  } catch (e) {
+    setMsg("out-msg", "Can't reach the Pi.", "err");
+  }
+  $("perf").disabled = false;
 });
 
 $("reboot").addEventListener("click", async () => {

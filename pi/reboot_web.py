@@ -1,6 +1,7 @@
 from flask import Flask, jsonify, render_template, request, send_file
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -28,7 +29,7 @@ SOURCE_FILE = HOME + "/source_mode.txt"
 SOURCE_MODES = ("auto", "usb", "stream", "pattern")
 # Watched by projektor-reboot.path (root), since this service can't sudo.
 REBOOT_REQUEST = "/run/projektor-reboot/request"
-FRAME = {"width": display_margins.WIDTH, "height": display_margins.HEIGHT}
+PERF_SECONDS = 10  # length of the playback test
 PREVIEW_TOOL = HOME + "/edge_preview.py"
 IDLE_PATTERN = HOME + "/idle_pattern.xbm"
 PREVIEW_IDLE = 3.0  # s after the last change before the previewed edges are applied for real
@@ -92,7 +93,7 @@ def state():
         "rtsp_url": read_rtsp_url(),
         "margins": display_margins.load(),
         "max_margin": display_margins.MAX_MARGIN,
-        "frame": FRAME,
+        "frame": display_margins.output(),  # read per request: a failed HDMI boot falls back
         "fit": read_choice(FIT_FILE, FIT_MODES),
         "source": read_choice(SOURCE_FILE, SOURCE_MODES),
         "player": player_status(),
@@ -205,6 +206,67 @@ def api_margins():
         # Saved either way, so player.sh applies it at the next VLC start.
         return jsonify(margins=margins, error=error), 500
     return jsonify(margins=margins)
+
+
+def output_modes():
+    try:
+        return display_margins.modes(display_margins.xrandr_outputs())
+    except (OSError, subprocess.TimeoutExpired):
+        return {kind: [] for kind in display_margins.OUTPUTS}
+
+
+@app.route("/api/output")
+def api_output():
+    return jsonify(current=display_margins.output(), modes=output_modes())
+
+
+@app.route("/api/output", methods=["POST"])
+def api_output_set():
+    """Save the output and mode, then reboot: X picks them up when it starts."""
+    data = request.get_json(silent=True) or {}
+    kind, mode = data.get("output"), data.get("mode")
+    if mode not in output_modes().get(kind, []):
+        return jsonify(error="That output or resolution isn't available."), 400
+    display_margins.save_output(kind, mode)
+    try:
+        open(REBOOT_REQUEST, "w").close()
+    except OSError as e:
+        return jsonify(error="Saved, but the reboot service isn't available: %s" % e.strerror), 500
+    return jsonify(rebooting=True)
+
+
+def vlc_frames(vlc):
+    """(frames displayed, frames lost) so far, or None when nothing plays."""
+    text = vlc.cmd("stats") or ""
+    shown, lost = re.search(r"frames displayed\s*:\s*(\d+)", text), re.search(r"frames lost\s*:\s*(\d+)", text)
+    return (int(shown.group(1)), int(lost.group(1))) if shown and lost else None
+
+
+def cpu_ticks():
+    """(busy, total) jiffies across all cores, from /proc/stat."""
+    with open("/proc/stat") as f:
+        ticks = [int(v) for v in f.readline().split()[1:]]
+    return sum(ticks) - ticks[3] - ticks[4], sum(ticks)  # idle and iowait aren't busy
+
+
+@app.route("/api/perftest", methods=["POST"])
+def api_perftest():
+    """Watch whatever VLC is playing for PERF_SECONDS: frames shown and lost, CPU."""
+    vlc = artnet.Vlc()
+    try:
+        start, cpu0 = vlc_frames(vlc), cpu_ticks()
+        if start is None:
+            return jsonify(error="Nothing is playing. Start a video or the stream, then test."), 409
+        time.sleep(PERF_SECONDS)
+        end, cpu1 = vlc_frames(vlc), cpu_ticks()
+    finally:
+        vlc.close()
+    if end is None or end[0] < start[0]:
+        return jsonify(error="Playback stopped or restarted during the test. Try again."), 409
+    busy, total = cpu1[0] - cpu0[0], cpu1[1] - cpu0[1]
+    return jsonify(seconds=PERF_SECONDS, fps=round((end[0] - start[0]) / PERF_SECONDS, 1),
+                   lost=end[1] - start[1], cpu=round(100 * busy / max(total, 1)),
+                   mode=display_margins.output())
 
 
 @app.route("/api/fit", methods=["POST"])

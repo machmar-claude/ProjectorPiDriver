@@ -36,6 +36,8 @@ import threading
 import time
 import urllib.parse
 
+import display_margins
+
 HOME = "/home/projektor"
 CONFIG = HOME + "/artnet.json"
 STATUS = "/tmp/projektor-artnet-status.json"
@@ -45,7 +47,6 @@ PAUSED_FLAG = "/tmp/projektor-artnet-paused"       # tells player.sh's stall wat
 PLAYER_PID = "/tmp/projektor-player.pid"
 REVERSED_DIR = "/media/usbvideo/rev"
 VLC_ADDRESS = ("127.0.0.1", 4212)
-OUTPUT = "Composite-1"
 PORT = 6454
 CHANNELS = ("dimmer", "strobe", "source", "clip", "transport", "speed", "fit")
 SOURCES = ("auto", "usb", "stream", "pattern")
@@ -213,13 +214,14 @@ class Brightness:
         if not self._dpy:
             raise RuntimeError("X isn't up")
         res = r.XRRGetScreenResourcesCurrent(self._dpy, x.XDefaultRootWindow(self._dpy))
+        output = display_margins.output()["name"]
         self._crtc = 0
         for i in range(res.contents.noutput):
             info = r.XRRGetOutputInfo(self._dpy, res, res.contents.outputs[i]).contents
-            if info.name == OUTPUT.encode() and info.crtc:
+            if info.name == output.encode() and info.crtc:
                 self._crtc = info.crtc
         if not self._crtc:
-            raise RuntimeError("output %s has no CRTC" % OUTPUT)
+            raise RuntimeError("output %s has no CRTC" % output)
         self._size = r.XRRGetCrtcGammaSize(self._dpy, self._crtc)
         self._ramps = {}   # level 0..255 -> gamma struct, built once each
         self._level = None
