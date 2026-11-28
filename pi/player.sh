@@ -443,6 +443,7 @@ main() {
 # Only run when executed, not when sourced (keeps the functions testable).
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     exec 9>"$LOCK"
-    flock -n 9 || { echo "another player supervisor is already running"; exit 1; }
+    # Wait a little: a stopped supervisor's last sleep child holds the lock for up to $POLL s.
+    flock -w 10 9 || { echo "another player supervisor is already running"; exit 1; }
     main
 fi

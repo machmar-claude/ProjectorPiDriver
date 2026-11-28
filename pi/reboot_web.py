@@ -2,6 +2,7 @@ from flask import Flask, jsonify, render_template, request, send_file
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -27,9 +28,15 @@ SOURCE_MODES = ("auto", "usb", "stream", "pattern")
 # Watched by projektor-reboot.path (root), since this service can't sudo.
 REBOOT_REQUEST = "/run/projektor-reboot/request"
 FRAME = {"width": display_margins.WIDTH, "height": display_margins.HEIGHT}
+PREVIEW_TOOL = HOME + "/edge_preview.py"
+IDLE_PATTERN = HOME + "/idle_pattern.xbm"
+PREVIEW_IDLE = 3.0  # s after the last change before the previewed edges are applied for real
 
 # Ports 80 and 5000 are served by two threads of this one process.
 margins_lock = threading.Lock()
+# Live edge preview (edge_preview.py), guarded by margins_lock. The token goes
+# up on every change, so an idle timer that lost a race knows not to commit.
+preview = {"proc": None, "timer": None, "token": 0}
 files_lock = threading.Lock()
 
 
@@ -101,20 +108,98 @@ def api_state():
     return jsonify(state())
 
 
-@app.route("/api/margins", methods=["POST"])
-def api_margins():
+def margins_from_request():
+    """The posted margins, or None if any edge is missing or out of range."""
     data = request.get_json(silent=True) or {}
     margins = {}
     for edge in display_margins.EDGES:
         value = data.get(edge)
         if not isinstance(value, int) or isinstance(value, bool) \
                 or not 0 <= value <= display_margins.MAX_MARGIN:
-            return jsonify(error="%s must be a whole number 0-%d"
-                           % (edge, display_margins.MAX_MARGIN)), 400
+            return None
         margins[edge] = value
+    return margins
+
+
+def bad_margins():
+    return jsonify(error="each edge must be a whole number 0-%d" % display_margins.MAX_MARGIN), 400
+
+
+def end_preview():
+    """Stop a live preview and paint the test pattern back. Hold margins_lock."""
+    preview["token"] += 1
+    if preview["timer"]:
+        preview["timer"].cancel()
+    proc, preview["proc"], preview["timer"] = preview["proc"], None, None
+    if proc is None:
+        return
+    try:
+        proc.stdin.close()
+        proc.wait(timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        proc.kill()
+    try:
+        subprocess.run(["xsetroot", "-bitmap", IDLE_PATTERN, "-fg", "white", "-bg", "black"],
+                       env=display_margins.X_ENV, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print("could not repaint the test pattern: %s" % e, file=sys.stderr)
+
+
+def commit_margins(margins):
+    """Save and apply for real. Hold margins_lock. Returns an error or None."""
+    end_preview()
+    display_margins.save(margins)
+    return display_margins.apply(margins)
+
+
+def idle_commit(token, margins):
     with margins_lock:
-        display_margins.save(margins)
-        error = display_margins.apply(margins)
+        if preview["token"] == token:
+            error = commit_margins(margins)
+            if error:
+                print("could not apply the edges: %s" % error, file=sys.stderr)
+
+
+@app.route("/api/margins/preview", methods=["POST"])
+def api_margins_preview():
+    """Show edges live without touching the hardware margins (changing those
+    flashes the output). Applied for real PREVIEW_IDLE s after the last change."""
+    margins = margins_from_request()
+    if margins is None:
+        return bad_margins()
+    with margins_lock:
+        proc = preview["proc"]
+        if proc is None or proc.poll() is not None:
+            # Over video the preview would be hidden, and the zeroed margins would show.
+            if player_status()["source"] != "pattern":
+                return jsonify(error="Show the test pattern first: the live preview draws on it."), 409
+            error = display_margins.apply(dict.fromkeys(display_margins.EDGES, 0))
+            if error:
+                return jsonify(error=error), 500
+            proc = preview["proc"] = subprocess.Popen(
+                [sys.executable, PREVIEW_TOOL], stdin=subprocess.PIPE, text=True,
+                env=display_margins.X_ENV, cwd=HOME)
+        try:
+            proc.stdin.write("%(left)d %(top)d %(right)d %(bottom)d\n" % margins)
+            proc.stdin.flush()
+        except OSError:
+            end_preview()
+            return jsonify(error="The live preview stopped. Try again."), 500
+        preview["token"] += 1
+        if preview["timer"]:
+            preview["timer"].cancel()
+        preview["timer"] = threading.Timer(PREVIEW_IDLE, idle_commit, (preview["token"], margins))
+        preview["timer"].start()
+    return jsonify(margins=margins, applies_in=PREVIEW_IDLE)
+
+
+@app.route("/api/margins", methods=["POST"])
+def api_margins():
+    margins = margins_from_request()
+    if margins is None:
+        return bad_margins()
+    with margins_lock:
+        error = commit_margins(margins)
     if error:
         # Saved either way, so player.sh applies it at the next VLC start.
         return jsonify(margins=margins, error=error), 500

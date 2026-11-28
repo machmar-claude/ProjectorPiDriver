@@ -2,15 +2,15 @@
 """Generate idle_pattern.xbm, the focus pattern shown when nothing is playing.
 
 Black frame with:
-  - a 12x12 target in the centre: concentric 1 px square outlines alternating
-    white / black, outermost white (so the centre 2x2 is black)
-  - a small 1 px L-shaped mark in each corner, flush with the frame edge
+  - a 4 px white border all round, its outer edge exactly on the frame edge
+  - a 24x24 target in the centre: concentric 2 px square rings alternating
+    white / black, outermost white (so the centre 4x4 is black)
   - optionally, up to two lines of large text under the target (player.sh
     passes the Pi's IP address, so it can be found on a strange network)
 
 The pattern always fills the full frame. Pulling the picture's edges in is
 done in hardware for everything on screen (display_margins.py), so the
-corner marks land wherever the edges are set.
+border lands wherever the edges are set.
 
 player.sh paints it on the X root window with
     xsetroot -bitmap idle_pattern.xbm -fg white -bg black
@@ -27,8 +27,9 @@ import os
 import sys
 
 WIDTH, HEIGHT = 720, 480  # composite output mode (720x480i)
-TARGET = 12               # centre target size in px (even: centres exactly)
-CORNER_ARM = 12           # corner mark arm length in px
+TARGET = 24               # centre target size in px (multiple of 4: centres exactly)
+RING = 2                  # target ring width in px
+BORDER = 4                # border width in px (even: whole lines in both interlace fields)
 TEXT_TOP = HEIGHT // 2 + 60   # first text line starts this far down
 TEXT_SCALE = 6            # font pixel size in screen px
 TEXT_MAX_LINES = 2
@@ -76,31 +77,26 @@ def render_xbm(text_lines=()):
     def set_px(x, y):
         bits[y * stride + x // 8] |= 1 << (x % 8)  # XBM: LSB = leftmost pixel
 
-    def outline(x, y, size):
-        for i in range(size):
-            set_px(x + i, y)
-            set_px(x + i, y + size - 1)
-            set_px(x, y + i)
-            set_px(x + size - 1, y + i)
+    def frame(x, y, w, h, t):
+        """Outline of a w x h box at x, y, t px thick, drawn inwards."""
+        for bx, by, bw, bh in ((x, y, w, t), (x, y + h - t, w, t), (x, y, t, h), (x + w - t, y, t, h)):
+            for yy in range(by, by + bh):
+                for xx in range(bx, bx + bw):
+                    set_px(xx, yy)
 
-    # Centre target: rings 0, 2, 4, ... are white; the odd ones stay black.
+    frame(0, 0, WIDTH, HEIGHT, BORDER)
+
+    # Centre target: every other ring is white, starting from the outside.
     tx, ty = (WIDTH - TARGET) // 2, (HEIGHT - TARGET) // 2
-    for ring in range(0, TARGET // 2, 2):
-        outline(tx + ring, ty + ring, TARGET - 2 * ring)
-
-    # Corner marks.
-    for cx, dx in ((0, 1), (WIDTH - 1, -1)):
-        for cy, dy in ((0, 1), (HEIGHT - 1, -1)):
-            for i in range(CORNER_ARM):
-                set_px(cx + dx * i, cy)
-                set_px(cx, cy + dy * i)
+    for inset in range(0, TARGET // 2, 2 * RING):
+        frame(tx + inset, ty + inset, TARGET - 2 * inset, TARGET - 2 * inset, RING)
 
     # Text, centred under the target. Shrink the font if a line is too wide.
     lines = [line_glyphs(t) for t in text_lines[:TEXT_MAX_LINES]]
     lines = [g for g in lines if g]
     if lines:
         widest = max(line_width(g) for g in lines)
-        scale = max(1, min(TEXT_SCALE, (WIDTH - 2 * CORNER_ARM) // widest))
+        scale = max(1, min(TEXT_SCALE, (WIDTH - 4 * BORDER) // widest))
         y = TEXT_TOP
         for glyphs in lines:
             x = (WIDTH - line_width(glyphs) * scale) // 2

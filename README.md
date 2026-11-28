@@ -18,15 +18,17 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
   scale to fill (crops edges).
 - **Picture area**: pull each edge of the picture in, to fit the area the
   projector really shows. Done by the Pi's display hardware, so it costs no
-  CPU and applies to everything on screen. In the panel, drag an edge's handle
-  on the preview or its slider, or tap or hold − / + for 1 px steps. Edges can
-  move one at a time, in pairs (left = right, top = bottom), or all four
-  together. Every change reaches the projector as you go. Show test pattern
-  switches to the pattern from right there and back again afterwards, and Undo
-  returns to the edges the page opened with.
-- **Test pattern**: whenever nothing is playing, a subtle focus pattern shows:
-  a 12x12 px target of concentric 1 px squares in the centre and small marks in
-  the corners. Under the target, in large digits, is the Pi's IP address (or
+  CPU and applies to everything on screen. In the panel, pick a corner and drag
+  anywhere on the picture like a touchpad (Fine moves it a tenth as fast; arrow
+  keys move it 1 px). Changing the hardware margins flashes the output, so while
+  you drag, `edge_preview.py` draws the pattern's border where the edges will
+  land, live on the projector, with the margins at zero. 3 s after the last
+  change the real margins are applied, with one flash. The preview needs the
+  test pattern on screen; the Test pattern button next to the corners switches
+  to it and back. Undo returns to the edges the page opened with.
+- **Test pattern**: whenever nothing is playing, a focus pattern shows: a
+  4 px white border whose outer edge is exactly the picture edge, and a 24x24 px
+  target of concentric 2 px squares in the centre. Under the target, in large digits, is the Pi's IP address (or
   NO NETWORK), so the panel can be found on any network. It updates within a
   few seconds of the address changing. No mouse pointer, no desktop, and the
   output never blanks.
@@ -161,6 +163,7 @@ Everything under `pi/` mirrors where it lives on the Pi.
 | `pi/artnet.py` | `/home/projektor/` | Art-Net receiver; the panel imports it for its settings |
 | `pi/system/projektor-artnet.service` | `/etc/systemd/system/` | Runs the Art-Net receiver |
 | `tools/artnet_send.py` | (your computer) | Test sender, a stand-in for a lighting desk |
+| `pi/edge_preview.py` | `/home/projektor/` | Live edge preview on the X root window, run by the web panel while edges are dragged |
 | `pi/make_idle_pattern.py`, `pi/idle_pattern.xbm` | `/home/projektor/` | Test pattern generator (the player reruns it with the IP address) and its plain output |
 | `pi/blank_cursor.xbm` | `/home/projektor/` | Empty mouse pointer, set by i3 |
 | `pi/system/i3-config` | `~/.config/i3/config` | No bar, no stray launcher, hides the pointer |
@@ -185,7 +188,7 @@ Log in with an SSH key (`ssh projektor@<pi>`). Copy files over with tar, since
 recent `scp` doesn't take several remote paths in one argument:
 
 ```bash
-tar cf - -C pi player.sh make_idle_pattern.py reboot_web.py templates/index.html | ssh projektor@<pi> 'tar xf - -C /home/projektor'
+tar cf - -C pi player.sh make_idle_pattern.py edge_preview.py reboot_web.py templates/index.html | ssh projektor@<pi> 'tar xf - -C /home/projektor'
 ```
 
 - Web panel changes: `sudo systemctl restart rtsp-web.service`. Playback isn't
