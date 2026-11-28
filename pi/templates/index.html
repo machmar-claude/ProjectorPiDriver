@@ -13,6 +13,12 @@
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   main { max-width: 560px; margin: 0 auto; padding: 16px; }
+  /* Wide screens: cards flow into as many 420 px+ columns as fit. */
+  @media (min-width: 900px) {
+    main { max-width: 1800px; columns: 420px; column-gap: 16px; }
+    header { column-span: all; }
+    .card { break-inside: avoid; }
+  }
   header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 16px; }
   h1 { font-size: 22px; font-weight: 600; margin: 0; }
   h2 { font-size: 17px; font-weight: 600; margin: 0 0 12px; }
