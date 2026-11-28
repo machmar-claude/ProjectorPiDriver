@@ -283,6 +283,7 @@ const pad = $("pad");
 pad.addEventListener("pointerdown", e => {
   if (e.button !== 0) return;
   pad.setPointerCapture(e.pointerId);
+  usePattern();  // the live preview only shows on the test pattern
   const box = pad.getBoundingClientRect(), from = Object.assign({}, margins), x0 = e.clientX, y0 = e.clientY;
   const gain = fine ? 0.1 : 1;
   const move = ev => moveCorner(from, (ev.clientX - x0) * W / box.width * gain, (ev.clientY - y0) * H / box.height * gain);
@@ -299,6 +300,7 @@ pad.addEventListener("keydown", e => {
   const d = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]}[e.key];
   if (!d) return;
   e.preventDefault();
+  usePattern();
   moveCorner(margins, d[0], d[1]);
 });
 
@@ -325,7 +327,7 @@ function draw() {
 
 // One request at a time, always the newest: a preview never overtakes an
 // Undo or Full frame sent before it, or the other way round.
-let pending = null, inFlight = false, savedTimer = null;
+let pending = null, inFlight = false, savedTimer = null, waitingSince = 0;
 const accepted = Object.assign({}, margins);  // last values the Pi took; a refusal snaps back here
 function queue(url) {
   pending = url;
@@ -340,9 +342,16 @@ async function send() {
   try {
     const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body});
     const j = await r.json();
+    // 409: the player is still switching to the test pattern. Keep the edits
+    // and retry with the newest values for up to 10 s.
+    const waiting = r.status === 409 && Date.now() - (waitingSince ||= Date.now()) < 10000;
+    if (!waiting) waitingSince = 0;
     if (r.ok) Object.assign(accepted, JSON.parse(body));
-    else if (!pending) { Object.assign(margins, accepted); draw(); }
-    if (!r.ok) setMsg("pattern-msg", j.error || "Update failed.", "err");
+    else if (!waiting && !pending) { Object.assign(margins, accepted); draw(); }
+    if (waiting) {
+      setMsg("pattern-msg", "Switching to the test pattern…");
+      setTimeout(() => { if (!pending && !inFlight) queue(url); }, 300);
+    } else if (!r.ok) setMsg("pattern-msg", j.error || "Update failed.", "err");
     else if (j.applies_in) {
       setMsg("pattern-msg", "Live preview. Applied for real when you stop.");
       savedTimer = setTimeout(() => setMsg("pattern-msg", "Saved and applied.", "ok"), j.applies_in * 1000 + 500);
@@ -365,14 +374,21 @@ $("undo").addEventListener("click", () => {
   queue("/api/margins");
 });
 
-// The preview draws on the test pattern, so it can be switched on right here.
-// "Back" returns to whatever source was picked before.
-let sourceBefore = null;
-$("show-pattern").addEventListener("click", async () => {
-  const going = sourceBefore === null;
+// The preview draws on the test pattern, so touching the pad (or the button)
+// switches to it. "Back" returns to whatever source was picked before.
+let sourceBefore = null, switching = false;
+async function usePattern() {
+  if (switching || sourcePicker.current === "pattern") return;
+  switching = true;
   const from = sourcePicker.current;
-  if (await sourcePicker.choose(going ? "pattern" : sourceBefore)) {
-    sourceBefore = going ? from : null;
+  if (await sourcePicker.choose("pattern")) sourceBefore = from;
+  switching = false;
+  showPatternButton();
+}
+$("show-pattern").addEventListener("click", async () => {
+  if (sourceBefore === null) return usePattern();
+  if (await sourcePicker.choose(sourceBefore)) {
+    sourceBefore = null;
     showPatternButton();
   }
 });
@@ -396,7 +412,7 @@ function showPlayer(p) {
   const onPattern = p.source === "pattern";
   vis.textContent = onPattern
     ? "Drag on the picture to move the selected corner; the projector follows live. The edges are applied for real 3 s after you stop, with one flash. They apply to video and the test pattern alike."
-    : "The live preview draws on the test pattern, so press Test pattern first. The edges apply to video and the test pattern alike.";
+    : "Touching the picture switches to the test pattern, which the live preview draws on. The edges apply to video and the test pattern alike.";
   vis.style.color = onPattern ? "" : "var(--warn)";
 }
 

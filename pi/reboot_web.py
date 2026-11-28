@@ -1,6 +1,7 @@
 from flask import Flask, jsonify, render_template, request, send_file
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -213,7 +214,13 @@ def api_fit():
 
 @app.route("/api/source", methods=["POST"])
 def api_source():
-    return save_choice(SOURCE_FILE, SOURCE_MODES)
+    reply = save_choice(SOURCE_FILE, SOURCE_MODES)
+    try:  # wake the player so it switches now, not at its next 3 s poll
+        with open(artnet.PLAYER_PID) as f:
+            os.kill(int(f.read()), signal.SIGUSR1)
+    except (OSError, ValueError):
+        pass
+    return reply
 
 
 @app.route("/api/files")

@@ -24,8 +24,10 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
   you drag, `edge_preview.py` draws the pattern's border where the edges will
   land, live on the projector, with the margins at zero. 3 s after the last
   change the real margins are applied, with one flash. The preview needs the
-  test pattern on screen; the Test pattern button next to the corners switches
-  to it and back. Undo returns to the edges the page opened with.
+  test pattern on screen, so touching the pad switches to it (within a second:
+  the panel wakes the player); the button next to the corners then reads
+  Back to ... Undo returns to the edges the page opened with. The kernel allows
+  at most 100 px per edge.
 - **Test pattern**: whenever nothing is playing, a focus pattern shows: a
   4 px white border whose outer edge is exactly the picture edge, and a 24x24 px
   target of concentric 2 px squares in the centre. Under the target, in large digits, is the Pi's IP address (or
