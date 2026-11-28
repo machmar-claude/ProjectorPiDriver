@@ -21,7 +21,10 @@ videos on a USB drive, or an RTSP stream, fullscreen out of the composite
   CPU and applies to everything on screen.
 - **Test pattern**: whenever nothing is playing, a subtle focus pattern shows:
   a 12x12 px target of concentric 1 px squares in the centre and small marks in
-  the corners. No mouse pointer, no desktop, and the output never blanks.
+  the corners. Under the target, in large digits, is the Pi's IP address (or
+  NO NETWORK), so the panel can be found on any network. It updates within a
+  few seconds of the address changing. No mouse pointer, no desktop, and the
+  output never blanks.
 - **Network**: DHCP or a static address (subnet, gateway, DNS). A change is
   tried out first: open the panel at the new address and press Keep within
   90 seconds, or the Pi switches back by itself. Trial settings aren't saved,
@@ -75,7 +78,10 @@ drive, stream URL, fit mode), and restarts VLC when that changes, VLC dies, or
 VLC stalls (it watches VLC's CPU time in `/proc`: playing video costs 15+
 ticks a second, a hung VLC next to none).
 The test pattern is the X root window's background, so it shows through
-whenever VLC has nothing on screen.
+whenever VLC has nothing on screen. On each poll the player also checks the
+Pi's IPv4 addresses; when they change it rebuilds the pattern with
+`make_idle_pattern.py`, and repaints it right away only if VLC isn't running
+(nothing is drawn behind playing video).
 
 The web panel runs as `projektor` without root: its systemd unit bounds it to
 `CAP_NET_BIND_SERVICE` (for port 80), which also blocks `sudo`. So it never
@@ -150,7 +156,7 @@ Everything under `pi/` mirrors where it lives on the Pi.
 | `pi/artnet.py` | `/home/projektor/` | Art-Net receiver; the panel imports it for its settings |
 | `pi/system/projektor-artnet.service` | `/etc/systemd/system/` | Runs the Art-Net receiver |
 | `tools/artnet_send.py` | (your computer) | Test sender, a stand-in for a lighting desk |
-| `pi/make_idle_pattern.py`, `pi/idle_pattern.xbm` | `/home/projektor/` | Test pattern generator and its output |
+| `pi/make_idle_pattern.py`, `pi/idle_pattern.xbm` | `/home/projektor/` | Test pattern generator (the player reruns it with the IP address) and its plain output |
 | `pi/blank_cursor.xbm` | `/home/projektor/` | Empty mouse pointer, set by i3 |
 | `pi/system/i3-config` | `~/.config/i3/config` | No bar, no stray launcher, hides the pointer |
 | `pi/system/rtsp-web.service` | `/etc/systemd/system/` | Web panel service |
@@ -174,7 +180,7 @@ Log in with an SSH key (`ssh projektor@<pi>`). Copy files over with tar, since
 recent `scp` doesn't take several remote paths in one argument:
 
 ```bash
-tar cf - -C pi player.sh reboot_web.py templates/index.html | ssh projektor@<pi> 'tar xf - -C /home/projektor'
+tar cf - -C pi player.sh make_idle_pattern.py reboot_web.py templates/index.html | ssh projektor@<pi> 'tar xf - -C /home/projektor'
 ```
 
 - Web panel changes: `sudo systemctl restart rtsp-web.service`. Playback isn't

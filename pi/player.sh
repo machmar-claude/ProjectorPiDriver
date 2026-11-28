@@ -16,6 +16,7 @@ export DISPLAY=:0
 
 RTSP_FILE=/home/projektor/rtsp_url.txt
 IDLE_PATTERN=/home/projektor/idle_pattern.xbm
+PATTERN_TOOL=/home/projektor/make_idle_pattern.py
 MARGINS_TOOL=/home/projektor/display_margins.py
 FILES_TOOL=/home/projektor/usb_files.py
 FILES_REQUEST=/tmp/projektor-files-request.json   # queued by the web panel
@@ -47,6 +48,7 @@ LAST_X_RESTART=0
 IDLE_CHECKS=0        # consecutive checks on which VLC used almost no CPU
 LAST_TICKS=""
 LAST_TICK_CHECK=0
+PATTERN_TEXT=""      # what the pattern file currently says (refresh_pattern)
 
 log() {
     # Keep the log from growing without bound across long uptimes.
@@ -178,6 +180,24 @@ setup_display() {
     xset -dpms     >/dev/null 2>&1
     [ -f "$IDLE_PATTERN" ] && xsetroot -bitmap "$IDLE_PATTERN" -fg white -bg black 2>/dev/null
     python3 "$MARGINS_TOOL" apply >/dev/null 2>&1 || log "could not apply picture margins"
+}
+
+# The focus pattern shows the Pi's IPv4 address(es) under the target, so the
+# panel can be found on any network. Rebuilds the pattern file when they
+# change (DHCP, a static address from the panel, a cable pulled) and returns 0
+# then; 1 when nothing changed. Painting it is the caller's job.
+refresh_pattern() {
+    local ips=()
+    mapfile -t ips < <(ip -4 -o addr show scope global 2>/dev/null |
+                       awk '{ split($4, a, "/"); print a[1] }' | head -n 2)
+    [ ${#ips[@]} -gt 0 ] || ips=("NO NETWORK")
+    [ "${ips[*]}" = "$PATTERN_TEXT" ] && return 1
+    PATTERN_TEXT="${ips[*]}"  # set either way: a failure is logged once, not every poll
+    python3 "$PATTERN_TOOL" "$IDLE_PATTERN" "${ips[@]}" 2>/dev/null || {
+        log "could not rebuild the test pattern for ${PATTERN_TEXT}"
+        return 1
+    }
+    log "pattern: showing ${PATTERN_TEXT}"
 }
 
 # Recover from an X server crash. lightdm only logs in automatically when it
@@ -323,6 +343,7 @@ main() {
         sleep 1
     done
     pkill -f 'vlc .*rtsp://' 2>/dev/null
+    refresh_pattern
     setup_display
     rm -f "$FILES_REQUEST"  # queued before this start: stale
     log "supervisor started"
@@ -332,6 +353,12 @@ main() {
 
         # Nothing can be shown without X; check again in a second.
         ensure_display || { sleep 1; continue; }
+
+        # New address: repaint at once only while no VLC is up, so nothing is
+        # drawn behind playing video. Otherwise the next setup_display paints it.
+        if refresh_pattern && ! { [ -n "$VLC_PID" ] && kill -0 "$VLC_PID" 2>/dev/null; }; then
+            xsetroot -bitmap "$IDLE_PATTERN" -fg white -bg black 2>/dev/null
+        fi
 
         # File on/off changes queued by the web panel: apply them (the drive is
         # writable only while this runs). A playing USB playlist restarts.

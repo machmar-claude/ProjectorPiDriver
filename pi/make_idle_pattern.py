@@ -5,6 +5,8 @@ Black frame with:
   - a 12x12 target in the centre: concentric 1 px square outlines alternating
     white / black, outermost white (so the centre 2x2 is black)
   - a small 1 px L-shaped mark in each corner, flush with the frame edge
+  - optionally, up to two lines of large text under the target (player.sh
+    passes the Pi's IP address, so it can be found on a strange network)
 
 The pattern always fills the full frame. Pulling the picture's edges in is
 done in hardware for everything on screen (display_margins.py), so the
@@ -14,7 +16,12 @@ player.sh paints it on the X root window with
     xsetroot -bitmap idle_pattern.xbm -fg white -bg black
 VLC's fullscreen window covers it during playback.
 
-Usage: python3 make_idle_pattern.py [output.xbm]
+Usage: python3 make_idle_pattern.py [output.xbm [text line ...]]
+
+The text is drawn in a built-in blocky pixel font: thick strokes stay sharp
+on interlaced composite, and nothing outside the standard library is needed.
+It covers what player.sh shows: digits, '.', ':' and the letters of
+"NO NETWORK". Other characters are skipped.
 """
 import os
 import sys
@@ -22,9 +29,47 @@ import sys
 WIDTH, HEIGHT = 720, 480  # composite output mode (720x480i)
 TARGET = 12               # centre target size in px (even: centres exactly)
 CORNER_ARM = 12           # corner mark arm length in px
+TEXT_TOP = HEIGHT // 2 + 60   # first text line starts this far down
+TEXT_SCALE = 6            # font pixel size in screen px
+TEXT_MAX_LINES = 2
+TEXT_LINE_GAP = 3         # in font pixels
+
+# 7-row pixel font; '#' is lit. Glyphs may differ in width.
+FONT = {
+    "0": [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
+    "1": ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+    "2": [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+    "3": ["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."],
+    "4": ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
+    "5": ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+    "6": ["..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."],
+    "7": ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+    "8": [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+    "9": [".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."],
+    ".": ["..", "..", "..", "..", "..", "##", "##"],
+    ":": ["..", "##", "##", "..", "##", "##", ".."],
+    " ": ["...", "...", "...", "...", "...", "...", "..."],
+    "E": ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+    "K": ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
+    "N": ["#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"],
+    "O": [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+    "R": ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+    "T": ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+    "W": ["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"],
+}
+FONT_ROWS = 7
 
 
-def render_xbm():
+def line_glyphs(text):
+    return [FONT[c] for c in text.upper() if c in FONT]
+
+
+def line_width(glyphs):
+    """Width in font pixels, with one blank column between glyphs."""
+    return sum(len(g[0]) for g in glyphs) + max(len(glyphs) - 1, 0)
+
+
+def render_xbm(text_lines=()):
     stride = WIDTH // 8
     bits = bytearray(stride * HEIGHT)
 
@@ -50,7 +95,27 @@ def render_xbm():
                 set_px(cx + dx * i, cy)
                 set_px(cx, cy + dy * i)
 
-    lines = [
+    # Text, centred under the target. Shrink the font if a line is too wide.
+    lines = [line_glyphs(t) for t in text_lines[:TEXT_MAX_LINES]]
+    lines = [g for g in lines if g]
+    if lines:
+        widest = max(line_width(g) for g in lines)
+        scale = max(1, min(TEXT_SCALE, (WIDTH - 2 * CORNER_ARM) // widest))
+        y = TEXT_TOP
+        for glyphs in lines:
+            x = (WIDTH - line_width(glyphs) * scale) // 2
+            for glyph in glyphs:
+                for row, bits_row in enumerate(glyph):
+                    for col, c in enumerate(bits_row):
+                        if c != "#":
+                            continue
+                        for py in range(scale):
+                            for px in range(scale):
+                                set_px(x + col * scale + px, y + row * scale + py)
+                x += (len(glyph[0]) + 1) * scale
+            y += (FONT_ROWS + TEXT_LINE_GAP) * scale
+
+    out = [
         "#define idle_pattern_width %d" % WIDTH,
         "#define idle_pattern_height %d" % HEIGHT,
         # Data must start on the next line: Xlib's reader drops the rest of this one.
@@ -58,18 +123,18 @@ def render_xbm():
     ]
     hexes = ["0x%02x" % b for b in bits]
     for i in range(0, len(hexes), 16):
-        lines.append("  " + ", ".join(hexes[i:i + 16]) + ",")
-    lines.append("};")
-    return "\n".join(lines) + "\n"
+        out.append("  " + ", ".join(hexes[i:i + 16]) + ",")
+    out.append("};")
+    return "\n".join(out) + "\n"
 
 
-def write_xbm(path):
+def write_xbm(path, text_lines=()):
     # Write then rename, so player.sh never reads a half-written file.
     tmp = path + ".tmp"
     with open(tmp, "w", newline="\n") as f:  # LF even when run on Windows
-        f.write(render_xbm())
+        f.write(render_xbm(text_lines))
     os.replace(tmp, path)
 
 
 if __name__ == "__main__":
-    write_xbm(sys.argv[1] if len(sys.argv) > 1 else "idle_pattern.xbm")
+    write_xbm(sys.argv[1] if len(sys.argv) > 1 else "idle_pattern.xbm", sys.argv[2:])
